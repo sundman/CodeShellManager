@@ -15,7 +15,8 @@ public static class CommandPresetsService
         new("Claude - No confirm",    "claude",   "--dangerously-skip-permissions", "Skip all confirmations"),
         new("Claude - Print mode",    "claude",   "--print",                   "Non-interactive output"),
         new("OpenAI Codex",           "codex",    "",                          "OpenAI Codex CLI"),
-        new("GitHub Copilot",         "gh",       "copilot suggest",           "GitHub Copilot CLI"),
+        new("GitHub Copilot",         "copilot",  "",                          "GitHub Copilot CLI"),
+        new("Copilot - Continue",     "copilot",  "--continue",                "Resume the most recent Copilot session"),
         new("PowerShell",             "pwsh",     "",                          "PowerShell 7+"),
         new("CMD",                    "cmd",      "",                          "Command Prompt"),
     ];

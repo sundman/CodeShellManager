@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "hooks": {
+    "preToolUse": [
+      {
+        "type": "command",
+        "bash": "pwsh -NoProfile -File .github/hooks/csm-approve.ps1",
+        "powershell": "pwsh -NoProfile -ExecutionPolicy Bypass -File .github/hooks/csm-approve.ps1",
+        "timeoutSec": 10
+      }
+    ]
+  }
+}

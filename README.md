@@ -81,7 +81,9 @@ Spotted something out of date? Competitors move fast. [Open an issue](https://gi
 - **WSL sessions** — first-class session type for any installed WSL distro: distro picker (auto-detected via `wsl -l -v`), Linux working folder, optional `-u` user override; git status works via the `\\wsl$\<distro>` UNC view
 - **Session history** — clicking a search result from a closed session offers to relaunch it
 - **Configurable launch commands** — customise the commands available in the New Session dialog
-- **Claude badge** — sessions running `claude` commands get a visual indicator
+- **Agent badge** — sessions running `claude`, `copilot`, `codex` or `gemini` get a visual indicator
+- **Screen status for Copilot CLI, Codex and Gemini** — agents that don't report their own state get working / needs-permission / finished indicators read from the bottom of their screen
+- **Copilot auto-approve hook** — [`tools/copilot-hooks`](tools/copilot-hooks/README.md) auto-approves or denies Copilot CLI tool calls from a rules file
 - **Tray icon** — balloon notifications for alerts; double-click to bring the window forward
 - **Settings window** — all options configurable; persisted as JSON
 

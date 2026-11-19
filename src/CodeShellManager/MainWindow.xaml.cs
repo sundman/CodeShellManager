@@ -1374,7 +1374,16 @@ public partial class MainWindow : Window
         }
     }
 
-    private void SendRunOutputToTerminal(SessionViewModel vm, WpfTextBox drawerText)
+    /// <summary>The agent badge ("claude", "copilot"…) follows an edited command.</summary>
+    private static void UpdateAgentBadge(Border badge, string command)
+    {
+        var kind = AgentDetector.Detect(command);
+        badge.Visibility = kind != AgentKind.None ? Visibility.Visible : Visibility.Collapsed;
+        if (badge.Child is TextBlock text) text.Text = AgentDetector.Label(kind);
+    }
+
+    // async void: a Click handler's body. Everything awaited is caught or cannot throw.
+    private async void SendRunOutputToTerminal(SessionViewModel vm, WpfTextBox drawerText)
     {
         if (!_drawerItemBySession.TryGetValue(vm.Id, out var itemId)) return;
         var inst = vm.Runner.GetInstance(itemId);
@@ -1385,10 +1394,11 @@ public partial class MainWindow : Window
             : inst.SnapshotOutput();
         if (string.IsNullOrWhiteSpace(text)) return;
 
+        var agent = AgentDetector.Detect(vm.Session.Command);
         bool isClaude = ClaudeSessionService.IsClaudeCommand(vm.Session.Command);
+        string exit = inst.ExitCode is { } code ? $" (exit code {code})" : "";
         if (isClaude && vm.Bridge != null)
         {
-            string exit = inst.ExitCode is { } code ? $" (exit code {code})" : "";
             // The intent has always been "leave it in Claude's input box for the user to
             // submit", but the old comment claimed that was achieved by having no trailing
             // \r — while the string ends in \n, which a raw PTY write delivers as Enter just
@@ -1402,9 +1412,19 @@ public partial class MainWindow : Window
             vm.Bridge.PasteToTerminal(wrapped);
             ToastHelper.Show("Sent to Claude", $"{text.Length} chars wrapped in fence");
         }
+        // Other agents (Copilot CLI, Codex, Gemini): same fenced block, but only while the
+        // program has bracketed paste on. Without it xterm turns each newline into Enter and
+        // every line would be submitted on its own; the bridge then sends nothing and the
+        // clipboard below takes over.
+        else if (agent != AgentKind.None && vm.Bridge != null
+                 && await vm.Bridge.TryPasteToAgentAsync(
+                        $"\nOutput of `{inst.CommandLine}`{exit}:\n```\n{text}\n```\n"))
+        {
+            ToastHelper.Show($"Sent to {AgentDetector.DisplayName(agent)}", $"{text.Length} chars wrapped in fence");
+        }
         else
         {
-            // Non-Claude shell: clipboard fallback to avoid auto-execution.
+            // A shell, or an agent without bracketed paste: clipboard, to avoid auto-execution.
             try { System.Windows.Clipboard.SetText(text); } catch { }
             ToastHelper.Show("Sent to clipboard", "Paste with Ctrl+V to be safe");
         }
@@ -1558,6 +1578,17 @@ public partial class MainWindow : Window
             Dispatcher.Invoke(() => _vm.ApplyProgramStatus(vm, payload));
         bridge.PromptStarted += () =>
             Dispatcher.Invoke(() => _vm.DropTransientProgramStatus(vm));
+
+        // Agents that do not report OSC 7501 (Copilot CLI, Codex, Gemini): read the bottom
+        // of the rendered screen instead, into the same records. See "Screen status" in
+        // CLAUDE.md. Stops by itself (ApplyScreenSnapshot no-ops) if the program turns out
+        // to report OSC 7501 after all.
+        if (ScreenStatusClassifier.AppliesTo(AgentDetector.Detect(session.Command)))
+        {
+            bridge.SetScreenWatch(ScreenStatusClassifier.RowsToRead);
+            bridge.ScreenSnapshotReceived += (rows, settled) =>
+                Dispatcher.Invoke(() => _vm.ApplyScreenSnapshot(vm, rows, settled));
+        }
 
         string assetsDir = Path.Combine(AppContext.BaseDirectory, "Assets");
         bool wantTransparent = session.ProfileBackgroundOpacity is < 1.0;
@@ -1933,12 +1964,12 @@ public partial class MainWindow : Window
             Padding = new Thickness(4, 1, 4, 1),
             Margin = new Thickness(0, 2, 0, 0),
             HorizontalAlignment = HorizontalAlignment.Left,
-            Visibility = ClaudeSessionService.IsClaudeCommand(vm.Command)
+            Visibility = AgentDetector.IsAgent(vm.Command)
                 ? Visibility.Visible : Visibility.Collapsed
         };
         sidebarClaudeBadge.Child = new TextBlock
         {
-            Text = "claude",
+            Text = AgentDetector.Label(AgentDetector.Detect(vm.Command)),
             Foreground = new SolidColorBrush(Color.FromRgb(0x89, 0xb4, 0xfa)),
             FontSize = 9,
             FontWeight = FontWeights.SemiBold
@@ -2150,9 +2181,7 @@ public partial class MainWindow : Window
                         break;
 
                     case nameof(SessionViewModel.Command):
-                        sidebarClaudeBadge.Visibility =
-                            ClaudeSessionService.IsClaudeCommand(vm.Command)
-                                ? Visibility.Visible : Visibility.Collapsed;
+                        UpdateAgentBadge(sidebarClaudeBadge, vm.Command);
                         break;
 
                     // One notification covers branch + dirty + loaded, however they were set
@@ -4500,12 +4529,12 @@ public partial class MainWindow : Window
             Padding = new Thickness(4, 1, 4, 1),
             Margin = new Thickness(0, 0, 6, 0),
             VerticalAlignment = VerticalAlignment.Center,
-            Visibility = ClaudeSessionService.IsClaudeCommand(vm.Command)
+            Visibility = AgentDetector.IsAgent(vm.Command)
                 ? Visibility.Visible : Visibility.Collapsed
         };
         claudeBadge.Child = new TextBlock
         {
-            Text = "claude",
+            Text = AgentDetector.Label(AgentDetector.Detect(vm.Command)),
             Foreground = new SolidColorBrush(Color.FromRgb(0x89, 0xb4, 0xfa)),
             FontSize = 9,
             FontWeight = FontWeights.SemiBold
@@ -4933,8 +4962,7 @@ public partial class MainWindow : Window
             {
                 titleBlock.Text = vm.DisplayName;
                 folderBlock.Text = vm.WorkingFolder;
-                claudeBadge.Visibility = ClaudeSessionService.IsClaudeCommand(vm.Command)
-                    ? Visibility.Visible : Visibility.Collapsed;
+                UpdateAgentBadge(claudeBadge, vm.Command);
             });
         };
 

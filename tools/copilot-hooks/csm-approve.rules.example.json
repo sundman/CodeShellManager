@@ -1,0 +1,32 @@
+{
+  "allowShell": [
+    "git status *",
+    "git diff *",
+    "git log *",
+    "git branch",
+    "dotnet build *",
+    "dotnet test *",
+    "npm test",
+    "npm run lint"
+  ],
+  "denyShell": [
+    "git push *",
+    "git reset --hard *",
+    "git clean *",
+    "rm *",
+    "del *",
+    "Remove-Item *",
+    "curl *",
+    "Invoke-WebRequest *"
+  ],
+  "allowTools": [
+    "view",
+    "glob",
+    "grep"
+  ],
+  "denyTools": [],
+  "allowWritesUnder": [
+    "src",
+    "tests"
+  ]
+}

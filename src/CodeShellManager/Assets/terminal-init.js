@@ -254,6 +254,49 @@
     }
   }
 
+  // ── Screen status (agents that do not report OSC 7501) ─────────────────────
+  // Off until the host sends screenWatch (it does for Copilot CLI, Codex, Gemini). Reads
+  // the bottom rows of the RENDERED screen — the raw stream is cursor-positioned redraws,
+  // whose last line is whatever was drawn last, not the footer. Classification is on the
+  // C# side (ScreenStatusClassifier); this only samples. Two timers:
+  //   busy   — at most one snapshot per 400ms while output is flowing (settled: false)
+  //   settle — one snapshot 1200ms after output stops (settled: true). A working agent's
+  //            spinner keeps resetting it, so only a really quiet screen may read as idle.
+  // Snapshots identical to the last one sent are dropped. "Bottom" is the live screen
+  // (baseY), not the viewport, so scrolling back does not change what is read.
+  var screenWatchRows = 0;
+  var screenBusyTimer = null, screenSettleTimer = null, lastScreenKey = '';
+
+  function postScreen(settled) {
+    if (!screenWatchRows) return;
+    try {
+      var buf = term.buffer.active;
+      var bottom = buf.baseY + term.rows - 1;
+      var top = Math.max(0, bottom - screenWatchRows + 1);
+      var rows = [];
+      for (var y = top; y <= bottom; y++) {
+        var line = buf.getLine(y);
+        rows.push(line ? line.translateToString(true) : '');
+      }
+      var key = (settled ? 's' : 'b') + rows.join('\n');
+      if (key === lastScreenKey) return;
+      lastScreenKey = key;
+      window.chrome.webview.postMessage(JSON.stringify({
+        type: 'screen', rows: rows, settled: settled
+      }));
+    } catch (e) {}
+  }
+
+  function scheduleScreen() {
+    if (!screenWatchRows) return;
+    if (!screenBusyTimer)
+      screenBusyTimer = setTimeout(function () { screenBusyTimer = null; postScreen(false); }, 400);
+    if (screenSettleTimer) clearTimeout(screenSettleTimer);
+    screenSettleTimer = setTimeout(function () { screenSettleTimer = null; postScreen(true); }, 1200);
+  }
+
+  term.onWriteParsed(scheduleScreen);
+
   // ── Messages from WPF ──────────────────────────────────────────────────────
   window.chrome.webview.addEventListener('message', e => {
     try {
@@ -264,6 +307,21 @@
       else if (msg.type === 'focus')          { term.focus(); doFit(); }
       else if (msg.type === 'fit')            { doFit(); term.focus(); }
       else if (msg.type === 'paste')          term.paste(msg.data);
+      else if (msg.type === 'screenWatch')    {
+        screenWatchRows = Math.max(0, Math.min(50, msg.rows | 0));
+        lastScreenKey = '';
+        scheduleScreen();
+      }
+      // Paste only where it cannot submit: with bracketed paste on, the program receives
+      // the newlines as pasted text; without it xterm turns them into Enter. The host
+      // falls back to the clipboard on ok: false.
+      else if (msg.type === 'pasteToAgent')   {
+        var bracketed = !!(term.modes && term.modes.bracketedPasteMode);
+        if (bracketed) term.paste(msg.data);
+        window.chrome.webview.postMessage(JSON.stringify({
+          type: 'pasteToAgentResult', id: msg.id, ok: bracketed
+        }));
+      }
       else if (msg.type === 'setOptions')     {
         const opts = msg.options;
         if (opts.fontFamily    !== undefined) term.options.fontFamily    = opts.fontFamily;

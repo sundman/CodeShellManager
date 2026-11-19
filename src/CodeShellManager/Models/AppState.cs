@@ -163,6 +163,26 @@ public class AppSettings
     /// <summary>True once auto-detection has seeded <see cref="OpenWith"/>. False on any state.json older than #178.</summary>
     public bool OpenWithSeeded { get; set; } = false;
 
+    /// <summary>
+    /// <c>gh copilot suggest</c> was the default Copilot entry: the retired <c>gh</c>
+    /// extension, which suggests one shell command and exits. The agent is the standalone
+    /// <c>copilot</c> CLI. Rewrites that one exact entry in a saved list; anything the user
+    /// typed themselves is left alone.
+    /// </summary>
+    public void MigrateLegacyLaunchCommands()
+    {
+        // The Settings combo has no item for the old value any more, so it would fall back
+        // to the first entry (claude) and save that over the user's choice.
+        if (DefaultCommand == LegacyCopilotCommand) DefaultCommand = "copilot";
+        if (LaunchCommands is null) return;
+        int i = LaunchCommands.IndexOf(LegacyCopilotCommand);
+        if (i < 0) return;
+        if (LaunchCommands.Contains("copilot")) LaunchCommands.RemoveAt(i);
+        else LaunchCommands[i] = "copilot";
+    }
+
+    internal const string LegacyCopilotCommand = "gh copilot suggest";
+
     public List<string> LaunchCommands { get; set; } =
     [
         "claude",
@@ -170,7 +190,8 @@ public class AppSettings
         "claude --model claude-opus-4-6",
         "claude --dangerously-skip-permissions",
         "codex",
-        "gh copilot suggest",
+        "copilot",
+        "copilot --continue",
         "pwsh",
         "cmd",
     ];

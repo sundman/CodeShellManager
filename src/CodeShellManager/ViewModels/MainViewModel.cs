@@ -406,6 +406,18 @@ public partial class MainViewModel : ObservableObject, IDisposable
             ToastHelper.Show(vm.DisplayName, notice.Message, Settings.ShowNotificationSound);
     }
 
+    /// <summary>
+    /// A screen snapshot from an agent that does not report OSC 7501 (Copilot CLI, Codex,
+    /// Gemini) — classified into the same records, so the dots, badge and toasts follow.
+    /// </summary>
+    public void ApplyScreenSnapshot(SessionViewModel vm, IReadOnlyList<string> rows, bool settled)
+    {
+        var notice = vm.ApplyScreenSnapshot(rows, settled, DateTime.UtcNow);
+        RaiseAlertCountIfChanged();
+        if (notice != null && !string.IsNullOrEmpty(notice.Message) && Settings.ShowToastNotifications)
+            ToastHelper.Show(vm.DisplayName, notice.Message, Settings.ShowNotificationSound);
+    }
+
     /// <summary>A new prompt began (OSC 133 A): drop live 7501 records.</summary>
     public void DropTransientProgramStatus(SessionViewModel vm)
     {

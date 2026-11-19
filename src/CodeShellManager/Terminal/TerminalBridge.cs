@@ -129,6 +129,12 @@ public sealed class TerminalBridge : IDisposable
     /// <summary>OSC 133 A: a new shell prompt started (OSC 7501 drops live records on it).</summary>
     public event Action? PromptStarted;
 
+    /// <summary>
+    /// The bottom screen rows (top to bottom) and whether output had settled, sent while a
+    /// screen watch is on — see <see cref="SetScreenWatch"/>. Raised on the UI thread.
+    /// </summary>
+    public event Action<System.Collections.Generic.IReadOnlyList<string>, bool>? ScreenSnapshotReceived;
+
     // Gates answers to the OSC 7501 feature query: on for the bundled ConPTY, off for the
     // inbox one unless forced (then only in win32-input-mode); always rate-limited and
     // capped. See ProgramStatusProbeGate.
@@ -264,6 +270,57 @@ public sealed class TerminalBridge : IDisposable
         _bootAccentHex = accentHex;
     }
 
+    private int _screenWatchRows;
+
+    /// <summary>
+    /// Asks the page to send <see cref="ScreenSnapshotReceived"/> snapshots of the bottom
+    /// <paramref name="rows"/> screen rows (0 turns it off). Safe to call before
+    /// <see cref="InitializeAsync"/>: the setting is posted once navigation completes.
+    /// </summary>
+    public void SetScreenWatch(int rows)
+    {
+        _screenWatchRows = Math.Max(0, rows);
+        if (_ready) PostScreenWatch();
+    }
+
+    private void PostScreenWatch()
+    {
+        string json = JsonSerializer.Serialize(new { type = "screenWatch", rows = _screenWatchRows });
+        try { _webView.CoreWebView2?.PostWebMessageAsString(json); }
+        catch { }
+    }
+
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<int, TaskCompletionSource<bool>> _agentPastes = new();
+    private int _agentPasteId;
+
+    /// <summary>
+    /// Pastes <paramref name="text"/> into the program's input only if it has bracketed
+    /// paste on — then the newlines in it arrive as text and nothing is submitted. Returns
+    /// false, having sent nothing, when it is off (xterm would turn each newline into Enter),
+    /// the page is not ready, or the page does not answer within two seconds.
+    /// </summary>
+    public async Task<bool> TryPasteToAgentAsync(string text)
+    {
+        if (string.IsNullOrEmpty(text) || !_ready || _webView.CoreWebView2 == null) return false;
+
+        int id = Interlocked.Increment(ref _agentPasteId);
+        var tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _agentPastes[id] = tcs;
+        try
+        {
+            string json = JsonSerializer.Serialize(new { type = "pasteToAgent", id, data = text });
+            try { _webView.CoreWebView2.PostWebMessageAsString(json); }
+            catch { return false; }
+
+            var done = await Task.WhenAny(tcs.Task, Task.Delay(2000));
+            return done == tcs.Task && tcs.Task.Result;
+        }
+        finally
+        {
+            _agentPastes.TryRemove(id, out _);
+        }
+    }
+
     /// <summary>
     /// Initializes WebView2, navigates to terminal.html and AWAITS full page load
     /// before returning. This ensures PTY output is never dropped.
@@ -341,6 +398,9 @@ public sealed class TerminalBridge : IDisposable
                 try { _webView.CoreWebView2?.PostWebMessageAsString(bootJson); }
                 catch { }
             }
+
+            // Screen watch requested before the page existed (MainWindow sets it at launch).
+            if (_screenWatchRows > 0) PostScreenWatch();
 
             // Turn on page-side timing when tracing is enabled. The host cannot see past
             // PostWebMessageAsString: if the renderer process is the thing that's starved,
@@ -738,6 +798,36 @@ public sealed class TerminalBridge : IDisposable
                 case "promptStart":
                     PromptStarted?.Invoke();
                     break;
+
+                // Bottom screen rows for ScreenStatusClassifier — rendered text, untrusted
+                // like any terminal output. Capped here so a misbehaving page cannot hand
+                // the classifier unbounded input.
+                case "screen":
+                {
+                    if (!root.TryGetProperty("rows", out var rowsEl) || rowsEl.ValueKind != JsonValueKind.Array)
+                        break;
+                    var rows = new System.Collections.Generic.List<string>(Services.ScreenStatusClassifier.RowsToRead);
+                    foreach (var r in rowsEl.EnumerateArray())
+                    {
+                        if (rows.Count >= 50) break;
+                        string line = r.ValueKind == JsonValueKind.String ? r.GetString() ?? "" : "";
+                        rows.Add(line.Length > 512 ? line[..512] : line);
+                    }
+                    bool settled = root.TryGetProperty("settled", out var stEl) && stEl.ValueKind == JsonValueKind.True;
+                    ScreenSnapshotReceived?.Invoke(rows, settled);
+                    break;
+                }
+
+                case "pasteToAgentResult":
+                {
+                    if (root.TryGetProperty("id", out var idEl) && idEl.TryGetInt32(out int pasteId)
+                        && _agentPastes.TryGetValue(pasteId, out var tcs))
+                    {
+                        bool ok = root.TryGetProperty("ok", out var okEl) && okEl.ValueKind == JsonValueKind.True;
+                        tcs.TrySetResult(ok);
+                    }
+                    break;
+                }
 
                 case "filesDropped":
                     // JS sends full paths via text/uri-list (file:// URIs from Explorer).

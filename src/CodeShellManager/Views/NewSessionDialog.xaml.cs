@@ -14,7 +14,7 @@ public partial class NewSessionDialog : Window
     private static readonly string[] DefaultCommands =
     [
         "claude", "claude --continue", "claude --model claude-opus-4-6",
-        "claude --dangerously-skip-permissions", "codex", "gh copilot suggest", "pwsh", "cmd"
+        "claude --dangerously-skip-permissions", "codex", "copilot", "copilot --continue", "pwsh", "cmd"
     ];
 
     // Local session output

@@ -197,7 +197,8 @@
                         <ComboBoxItem Content="claude --model claude-opus-4-6" Tag="claude --model claude-opus-4-6"/>
                         <ComboBoxItem Content="claude --dangerously-skip-permissions" Tag="claude --dangerously-skip-permissions"/>
                         <ComboBoxItem Content="codex" Tag="codex"/>
-                        <ComboBoxItem Content="gh copilot suggest" Tag="gh copilot suggest"/>
+                        <ComboBoxItem Content="copilot" Tag="copilot"/>
+                        <ComboBoxItem Content="copilot --continue" Tag="copilot --continue"/>
                         <ComboBoxItem Content="pwsh" Tag="pwsh"/>
                         <ComboBoxItem Content="cmd" Tag="cmd"/>
                     </ComboBox>

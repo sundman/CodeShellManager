@@ -420,6 +420,9 @@ public partial class SessionViewModel : ObservableObject, IDisposable
     // including the AlertDetector stand-down — resets naturally on restart / wake.
 
     private readonly ProgramStatusRecords _programStatus = new();
+    private readonly ScreenStatusTracker _screenTracker = new();
+    private bool _nativeProgramStatus;
+    private bool _screenStatusActive;
     private ProgramStatusSummary _programSummary = ProgramStatusSummary.Empty;
     private DateTime _lastProgramToastUtc = DateTime.MinValue;
     private int _programStatusVersion;
@@ -467,6 +470,40 @@ public partial class SessionViewModel : ObservableObject, IDisposable
         var report = ProgramStatusPayload.TryParse(payload);
         if (report is null) return null;
 
+        // The program speaks for itself: from here on its reports win and the screen is
+        // not read. Records the screen reader made are dropped so they cannot linger as a
+        // stale "working" next to the program's own.
+        if (!_nativeProgramStatus)
+        {
+            _nativeProgramStatus = true;
+            if (_screenStatusActive)
+            {
+                _screenStatusActive = false;
+                _programStatus.Apply(new ProgramStatusReport(ProgramState.Clear));
+            }
+        }
+        return ApplyReport(report, utcNow);
+    }
+
+    /// <summary>
+    /// Applies one snapshot of the bottom screen rows (see <see cref="ScreenStatusTracker"/>)
+    /// for an agent that does not report OSC 7501. A no-op once the program has sent a real
+    /// report. Same return contract as <see cref="ApplyProgramStatus"/>.
+    /// </summary>
+    public ProgramStatusNotice? ApplyScreenSnapshot(IReadOnlyList<string> rows, bool settled, DateTime utcNow)
+    {
+        if (_nativeProgramStatus) return null;
+        var report = _screenTracker.Feed(rows, settled);
+        if (report is null) return null;
+        _screenStatusActive = true;
+        return ApplyReport(report, utcNow);
+    }
+
+    /// <summary>True while the indicators come from reading the screen, not from OSC 7501.</summary>
+    public bool IsScreenStatus => _screenStatusActive && !_nativeProgramStatus;
+
+    private ProgramStatusNotice? ApplyReport(ProgramStatusReport report, DateTime utcNow)
+    {
         // Exit race: web messages queued behind the PTY's exit describe a process that is
         // gone. A live state from it would never be retired (no heartbeat, no further exit),
         // leaving a stuck working/blocked indicator. Results and clears are still honoured.
@@ -513,6 +550,7 @@ public partial class SessionViewModel : ObservableObject, IDisposable
     public void OnProcessExited()
     {
         _processExited = true;
+        _screenTracker.Reset();
         DropTransientProgramStatus();
     }
 
@@ -525,6 +563,8 @@ public partial class SessionViewModel : ObservableObject, IDisposable
     {
         if (!HasProgramStatus) return;
         _programStatus.Apply(new ProgramStatusReport(ProgramState.Clear));
+        // A screen-read session reports again from the next snapshot, from scratch.
+        _screenTracker.Reset();
         SyncProgramStatus(force: false, enteredMessage: null);
         RearmHeuristic();
     }

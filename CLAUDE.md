@@ -925,6 +925,72 @@ OSC input through and forwards DA1, measured to turn Claude's probe result from 
 Pre-seeding the reply before the program asks was rejected — in a non-probing program it would
 be stray keystrokes in the shell.
 
+## Screen status (agents without OSC 7501)
+
+Copilot CLI (`copilot`), Codex and Gemini CLI do not report OSC 7501, so for them the app
+reads the **bottom of the rendered screen** and turns it into the same records. The dots,
+working indicator, done badge, toasts and close warning then work as they do for Claude.
+`AgentDetector` (`Services/AgentDetector.cs`) decides who an agent is from the first token
+of `Command`, without path or extension. `gh copilot …` is the retired `gh` extension,
+not an agent, and counts as none. `ScreenStatusClassifier.AppliesTo` limits screen reading
+to those three. Claude reports OSC 7501 itself, and a plain shell is never guessed at.
+
+**Why the screen and not the stream.** `AlertDetector` keeps the last line of the raw
+output. For a full-screen TUI that is whatever was drawn last, because the stream is
+cursor-positioned redraws. xterm.js already holds the rendered screen:
+`terminal-init.js` reads `term.buffer.active` rows `baseY … baseY+rows-1` (the live screen,
+not the scrolled viewport) with `translateToString(true)`.
+
+**Pipeline.** `MainWindow.LaunchSessionAsync` calls `bridge.SetScreenWatch(RowsToRead)`. It
+is posted as `screenWatch` once navigation completes, and off (0) means no traffic.
+On each `onWriteParsed` the page arms two timers:
+- **busy:** at most one snapshot per 400 ms while output flows, `settled: false`
+- **settle:** one snapshot 1200 ms after output stops, `settled: true`
+
+A snapshot identical to the last one sent is dropped. The bridge caps rows (50 × 512
+chars) and raises `ScreenSnapshotReceived`. Then
+`MainViewModel.ApplyScreenSnapshot` → `SessionViewModel.ApplyScreenSnapshot` →
+`ScreenStatusTracker.Feed` → a `ProgramStatusReport` on the root record, applied through
+the same `ApplyReport` path as a parsed OSC 7501 payload.
+
+**Rules** (`ScreenStatusClassifier`, tested in `ScreenStatusTests`). These are cues the
+TUIs share, not one version's strings:
+- **permission:** a question line ("Do you want to…", "Would you like to…", "Allow …?",
+  "Do you trust…") at most 8 rows above a first menu option that has a pointer or a
+  number (`❯ 1. Yes`, `› 1. Yes, proceed`, `● 1. Yes, allow once`), within 10 rows of the
+  bottom. The pointer or number is required, so a reply starting "Yes, …" is not a prompt.
+  The question, border-stripped, becomes the badge and toast text.
+- **working:** "Esc to cancel / interrupt / stop" anywhere in the rows.
+- **idle:** anything else that is not blank. A blank screen is unknown and changes nothing.
+
+When a CLI rewords its UI, the result degrades to idle, never to a false "needs
+permission". The screen samples in the tests are modelled on these CLIs, not captured. Add
+a real capture as a case when one disagrees.
+
+**Tracker rules.** Working and permission apply at once. Idle applies only from a
+**settled** snapshot: a spinner can vanish for a frame between tool calls, and taking that
+at face value would give one "Finished" toast per tool call. Busy → idle reports `done`,
+which badges until acknowledged. Idle on first sight reports `idle`. Nothing is re-reported
+while the state is unchanged.
+
+**Native wins.** The first real OSC 7501 report from the program sets
+`_nativeProgramStatus`, clears any record the screen reader made, and turns later
+snapshots into no-ops. A process exit resets the tracker. Live snapshots after exit are
+dropped by the existing exit-race rule. "Clear status" also resets it, so the next
+snapshot reports again.
+
+**Sending run output to a non-Claude agent** (drawer ▶ "Send"). The fenced block is
+pasted only while the program has bracketed paste on. `pasteToAgent` checks
+`term.modes.bracketedPasteMode` in the page and answers `pasteToAgentResult`. Without
+bracketed paste, xterm turns every newline into Enter and each line would submit on its
+own. `TerminalBridge.TryPasteToAgentAsync` then returns false (it also gives up after
+2 s), and the clipboard fallback runs as for a shell. The Claude path is unchanged.
+
+**Copilot auto-approve.** `tools/copilot-hooks/` holds a `preToolUse` hook script
+(`csm-approve.ps1`) with a rules file, registration example and self-test. It runs inside
+Copilot, not in CSM. See its README. Whether Copilot honours an `allow` decision without
+prompting is still unverified, while `deny` is honoured.
+
 ## Closing busy sessions (app close, Ctrl+W, ✕, Close menus)
 
 `OnClosing` first calls `ConfirmCloseWithBusySessions`: if any live session is busy, an owned

@@ -508,12 +508,25 @@ public partial class SessionViewModel : ObservableObject, IDisposable
     /// </summary>
     public ProgramStatusNotice? ApplyScreenSnapshot(IReadOnlyList<string> rows, bool settled, DateTime utcNow)
     {
+        // The status bar is read whatever the state source: it says things OSC 7501 does not
+        // (approval policy, model, context). A snapshot without a bar (a dialog drawn over it,
+        // a redraw mid-way) keeps the last one rather than blanking the card.
+        if (!_processExited && AgentFooterParser.Parse(rows) is { } footer && footer != AgentFooter)
+            AgentFooter = footer;
+
         if (_nativeProgramStatus) return null;
         var report = _screenTracker.Feed(rows, settled);
         if (report is null) return null;
         _screenStatusActive = true;
         return ApplyReport(report, utcNow);
     }
+
+    /// <summary>
+    /// The agent's bottom status bar — approvals, model, context use — as last read from the
+    /// screen (<see cref="AgentFooterParser"/>). Null until one has been seen, and again once
+    /// the process exits. Shown on the sidebar card.
+    /// </summary>
+    [ObservableProperty] private AgentFooter? _agentFooter;
 
     /// <summary>True while the indicators come from reading the screen, not from OSC 7501.</summary>
     public bool IsScreenStatus => _screenStatusActive && !_nativeProgramStatus;
@@ -567,6 +580,7 @@ public partial class SessionViewModel : ObservableObject, IDisposable
     {
         _processExited = true;
         _screenTracker.Reset();
+        AgentFooter = null;   // describes a process that is gone
         DropTransientProgramStatus();
     }
 

@@ -85,6 +85,7 @@ Spotted something out of date? Competitors move fast. [Open an issue](https://gi
 - **Screen status for Copilot CLI, Codex and Gemini** — agents that don't report their own state get working / needs-permission / finished indicators read from the bottom of their screen
 - **Recent files** — a sidebar section listing the newest files in the folders your agents save to (e.g. `~/.copilot`); click to open documents, data and images, show any file in its folder, or paste its path into the active session
 - **Shared-checkout warning** — starting a second agent session in a git checkout another agent is already using asks first and offers to create a git worktree instead; sessions that do share a checkout get a ⚠ marker with a one-click "Move to a new worktree…"
+- **Agent status on the card** — a Copilot session's card shows its approval mode, model and context use (e.g. `⚠ Allow All · Claude Opus 5.5 · 4%`), read from Copilot's own status bar
 - **Copilot auto-approve hook** — [`tools/copilot-hooks`](tools/copilot-hooks/README.md) auto-approves or denies Copilot CLI tool calls from a rules file
 - **Tray icon** — balloon notifications for alerts; double-click to bring the window forward
 - **Settings window** — all options configurable; persisted as JSON

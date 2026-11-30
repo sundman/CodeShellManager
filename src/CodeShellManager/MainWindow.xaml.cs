@@ -2035,6 +2035,39 @@ public partial class MainWindow : Window
         textPanel.Children.Add(renameBox);
         textPanel.Children.Add(folderText);
         textPanel.Children.Add(gitText);
+        // The agent's own status bar, read from its screen: approvals · model · context %.
+        // "Allow All" (tools run without asking) in peach, so it stands out across the list.
+        var footerText = new TextBlock
+        {
+            FontSize = 10,
+            Margin = new Thickness(0, 1, 0, 0),
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            Visibility = Visibility.Collapsed,
+        };
+        void UpdateFooterText()
+        {
+            var f = vm.AgentFooter;
+            string line = f?.CardLine ?? "";
+            if (line.Length == 0) { footerText.Visibility = Visibility.Collapsed; return; }
+            footerText.Inlines.Clear();
+            var muted = new SolidColorBrush(Color.FromRgb(0x7f, 0x84, 0x9c));
+            if (f!.IsPermissive && !string.IsNullOrEmpty(f.Approval ?? f.Mode))
+            {
+                string head = f.Approval ?? f.Mode!;
+                footerText.Inlines.Add(new System.Windows.Documents.Run("⚠ " + head)
+                    { Foreground = new SolidColorBrush(Color.FromRgb(0xfa, 0xb3, 0x87)), FontWeight = FontWeights.SemiBold });
+                string rest = line.Length > head.Length ? line[head.Length..] : "";
+                footerText.Inlines.Add(new System.Windows.Documents.Run(rest) { Foreground = muted });
+            }
+            else
+            {
+                footerText.Inlines.Add(new System.Windows.Documents.Run(line) { Foreground = muted });
+            }
+            footerText.ToolTip = f.Details + "\n\nRead from the agent's status bar.";
+            footerText.Visibility = Visibility.Visible;
+        }
+        UpdateFooterText();
+        textPanel.Children.Add(footerText);
         textPanel.Children.Add(worktreeText);
         // "⚠ shared checkout" — another live agent session works in the same checkout.
         // Display only: the row's click focuses the session; the fixes are in its context menu.
@@ -2268,6 +2301,10 @@ public partial class MainWindow : Window
 
                     case nameof(SessionViewModel.SharedCheckoutOthers):
                         UpdateSharedText();
+                        break;
+
+                    case nameof(SessionViewModel.AgentFooter):
+                        UpdateFooterText();
                         break;
 
                     case nameof(SessionViewModel.HasWorktreeSiblings):

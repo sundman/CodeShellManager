@@ -979,6 +979,29 @@ snapshots into no-ops. A process exit resets the tracker. Live snapshots after e
 dropped by the existing exit-race rule. "Clear status" also resets it, so the next
 snapshot reports again.
 
+**The status bar on the card** (`Services/AgentFooter.cs`, `AgentFooterTests`). The same
+snapshots also feed `AgentFooterParser`. For Copilot CLI it reads, from the bottom rows:
+- the left half: `← open sidebar · Interactive · Allow All · / commands · tab next tab`
+- the right half: `Claude Opus 5.5 · Medium · 1M context (4%)`
+- the line above: `Session: 44.06 AIC used`
+
+The parser is anchored on the `<size> context (<n>%)` segment: without that segment no row
+counts as a footer, so conversation text is never put on the card.
+- Halves are split on runs of 3+ spaces and segments on `·`. Key hints (`←`, `/`, `?`,
+  `tab …`, `shift …`) are dropped.
+- A segment with approv / allow / autopilot / yolo is the approval policy, and the first
+  other one is the mode. On the right, an effort word (low … max) is the effort and the
+  first other segment is the model.
+- Values are control-stripped and capped at 60 characters: this is untrusted screen text.
+
+`SessionViewModel.AgentFooter` is updated on every snapshot, **even when the program reports
+OSC 7501**, because the bar carries things 7501 does not. A snapshot without a bar (a dialog
+over it, a redraw mid-way) keeps the last value, and process exit clears it. The sidebar card
+shows `CardLine`, e.g. `⚠ Allow All · Claude Opus 5.5 · 4%`, with "Allow All" / autopilot
+(`IsPermissive`) in peach, and every field in the tooltip. Only sessions with a screen watch
+(Copilot, Codex, Gemini) are read. Codex's and Gemini's bars lack the anchor and so show
+nothing until a capture is added as a test case.
+
 **Sending run output to a non-Claude agent** (drawer ▶ "Send"). The fenced block is
 pasted only while the program has bracketed paste on. `pasteToAgent` checks
 `term.modes.bracketedPasteMode` in the page and answers `pasteToAgentResult`. Without

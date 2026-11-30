@@ -138,6 +138,8 @@ public class StateService
         foreach (var entry in s.RecentlyClosed) entry.MigrateLegacyFields();
         s.Settings.MigrateLegacyLaunchCommands();
         s.Settings.SharedCheckoutMutedKeys ??= [];
+        s.Settings.RecentFilesFolders ??= [];
+        s.Settings.RecentFilesCount = Math.Clamp(s.Settings.RecentFilesCount, 1, 50);
         // "Open with" entries launch a program on a click, and state.json is not trusted
         // input. Batch files are allowed here because the user may have chosen one in the
         // editor (launch then refuses cmd metacharacters); an import is stricter — see

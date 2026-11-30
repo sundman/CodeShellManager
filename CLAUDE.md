@@ -1050,6 +1050,61 @@ session whose repo root hasn't resolved yet still counts.
 - Fixed alongside: Settings never copied `WarnOnCloseWhenBusy` back, so unticking it there
   did nothing.
 
+## Recent files (sidebar section)
+
+**▾ RECENT FILES**, docked under the session list (`MainWindow.xaml`, rows built in
+`MainWindow.RecentFiles.cs`), lists the newest files in the folders set under Settings →
+Recent files. That is typically where an agent was told to save its output, for example
+`%USERPROFILE%\.copilot` with "Include subfolders" on. `AppSettings`:
+- `RecentFilesFolders` (`%VAR%` and a leading `~` expanded at use; relative input dropped)
+- `RecentFilesIncludeSubfolders` (default on)
+- `RecentFilesCount` (10, clamped to 1–50)
+- `RecentFilesCollapsed` (remembered)
+
+With no folders set, the section shows a setup hint that opens Settings.
+
+**A row:** a type glyph, the name, then `<first subfolder> · 5m` (`RecentSessions.Ago`;
+re-rendered once a minute). A 📁 appears on hover. Its tooltip shows the full path, size and
+time. Clicking opens the file, or shows it in its folder when it may not be opened (below).
+The right-click menu has **Open**, **Show in folder**, **Copy path** and **Paste path into
+<active session>**. The paste uses `PasteToTerminal`, because the path is not app-authored
+text. `RecentFiles.PathForSession` gives a WSL session a Linux path (its own distro's
+`\\wsl$` → `/home/…`, a drive path → `/mnt/c/…`, single-quoted with a space) and a Windows
+session the path in double quotes when needed.
+
+**A click opens only documents, data and images** (`RecentFiles.CanOpenDirectly`, an
+allowlist). ShellExecute on a program or script runs it, an agent writes whatever it likes
+into these folders, and a denylist of runnable types is never complete (`.lnk`, `.url`,
+`.hta`, `.scr`, `.cpl`, `.js`, `.vbs`, `.appref-ms`, macro-enabled `.docm` / `.xlsm`…).
+Everything else is "Show in folder" only. `FileOpener.OpenTarget` also refuses relative
+paths, missing files and **reparse points**, since a `notes.pdf` symlink can point at a
+program. **Show in folder** uses `SHOpenFolderAndSelectItems` on an STA thread, never
+`explorer /select,<path>`: Explorer splits its command line on commas (see "Opening a folder
+in Explorer"). Selecting runs nothing, so it applies to any type, and when the file is gone it
+falls back to `FolderOpener`.
+
+**Listing** (`RecentFiles.Scan`, WPF-free, tested in `RecentFilesTests`):
+- newest first by last write, one entry per path
+- skips hidden, system and reparse-point entries, plus `IsIgnored` names: Office `~$` /
+  `.~lock.` files, dot files, `~` backups, `.tmp` / `.part` / `.crdownload` / `.swp` /
+  `.lock` and the like
+- bounded at depth 8 and 20,000 files per folder
+
+**Keeping it current** (`RecentFilesWatcher`). One scan at start, then a full rescan 750 ms
+after the last change, on the thread pool. A full rescan rather than patching the list from
+events, because events are lossy (buffer overflow, renames, deletes) and the folders are small:
+- Local folders use `FileSystemWatcher`; an `Error` (overflow) also rescans, and events for
+  ignored names (lock files churning while Office writes) are dropped before they schedule
+  anything.
+- `\\wsl$` and other UNC folders are **polled every 30 s**, since change notification over
+  the WSL 9p share and SMB is unreliable. A folder that doesn't exist yet is polled until it
+  does.
+- One scan runs at a time, and a change during a scan asks for exactly one more.
+- Settings restarts the watcher only when the folders, subfolder switch or count changed, and
+  a superseded watcher's late results are dropped.
+
+Nothing is persisted: the list is rebuilt from disk at each start.
+
 ## Closing busy sessions (app close, Ctrl+W, ✕, Close menus)
 
 `OnClosing` first calls `ConfirmCloseWithBusySessions`: if any live session is busy, an owned
@@ -1507,6 +1562,7 @@ block the user and shutdown does).
 Persisted in `state.json`. Key settings:
 - `AutoRestoreSessions` — restore open sessions on next launch
 - `WarnOnCloseWhenBusy` (default true) — ask before closing the app or a session while it is busy; see "Closing the app while sessions are busy".
+- `RecentFilesFolders` / `RecentFilesIncludeSubfolders` / `RecentFilesCount` / `RecentFilesCollapsed` — the sidebar's Recent files section; see "Recent files".
 - `WarnOnSharedCheckout` (default true) — ask before an agent session starts in a git checkout another live agent session uses, offer a worktree, and mark such sessions; `SharedCheckoutMutedKeys` holds the checkouts muted from the dialog or marker. See "Shared checkouts".
 - `AutoResumeClaude` — when restoring, append `--resume <sessionId>` to claude commands so the prior conversation is picked up. Toggle off if you want fresh sessions on restart.
 - `ClaudeLaunchStaggerMs` (default 2000) — flat delay between consecutive Claude launches, and the cap on the post-exit settle at shutdown. The Claude CLI rewrites its config unlocked on startup and exit, so two `claude.exe` doing it at once can lose each other's updates. Evidence this is real: a machine here had two orphaned `.claude.json.tmp.<pid>.<hash>` files with the same timestamp and different pids.

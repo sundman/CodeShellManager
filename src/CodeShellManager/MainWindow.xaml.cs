@@ -267,6 +267,7 @@ public partial class MainWindow : Window
         // on the first Start, from this flag. See "Bundled ConPTY" in CLAUDE.md.
         Terminal.PseudoTerminal.PreferBundledConPty = _vm.Settings.UseBundledConPty;
         EnsureOpenWithSeeded();   // first run after #178: detect editors once, off the UI thread
+        RestartRecentFiles();     // sidebar "Recent files": first scan + watchers, off the UI thread
         // Window bounds were already applied before the window was shown
         // (MainWindow.Placement.cs); only start saving them from here on.
         _windowStateReady = true;
@@ -6218,6 +6219,14 @@ public partial class MainWindow : Window
             _vm.Settings.WarnOnSharedCheckout = edited.WarnOnSharedCheckout;
             _vm.Settings.SharedCheckoutMutedKeys = edited.SharedCheckoutMutedKeys;
             RecomputeSharedCheckouts();
+            bool recentChanged =
+                !_vm.Settings.RecentFilesFolders.SequenceEqual(edited.RecentFilesFolders)
+                || _vm.Settings.RecentFilesIncludeSubfolders != edited.RecentFilesIncludeSubfolders
+                || _vm.Settings.RecentFilesCount != edited.RecentFilesCount;
+            _vm.Settings.RecentFilesFolders = edited.RecentFilesFolders;
+            _vm.Settings.RecentFilesIncludeSubfolders = edited.RecentFilesIncludeSubfolders;
+            _vm.Settings.RecentFilesCount = edited.RecentFilesCount;
+            if (recentChanged) RestartRecentFiles();
             _vm.Settings.ShowToastNotifications = edited.ShowToastNotifications;
             _vm.Settings.ShowNotificationSound = edited.ShowNotificationSound;
             _vm.Settings.AnthropicApiKey = edited.AnthropicApiKey;

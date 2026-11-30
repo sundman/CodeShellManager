@@ -357,6 +357,27 @@
                              FontFamily="Consolas" FontSize="12"/>
                 </StackPanel>
 
+                <!-- Recent files (sidebar section) -->
+                <TextBlock Text="RECENT FILES" Style="{StaticResource SectionHeader}"/>
+                <Border BorderBrush="#313244" BorderThickness="0,0,0,1" Margin="0,4,0,0"/>
+
+                <StackPanel Margin="0,8,0,0">
+                    <TextBlock Text="Folders to list in the sidebar's Recent files section, one per line — for example the folder you told your agent to save files in. %USERPROFILE% and ~ work."
+                               Foreground="#6c7086" FontSize="10" Margin="0,0,0,6" TextWrapping="Wrap"/>
+                    <TextBox x:Name="RecentFilesFoldersBox"
+                             AutomationProperties.AutomationId="RecentFilesFoldersBox"
+                             AcceptsReturn="True" AcceptsTab="False"
+                             Height="60" VerticalScrollBarVisibility="Auto"
+                             VerticalContentAlignment="Top"
+                             FontFamily="Consolas" FontSize="12"/>
+                    <CheckBox x:Name="RecentFilesSubfoldersCheck" Content="Include subfolders"
+                              Margin="0,6,0,0"/>
+                    <StackPanel Orientation="Horizontal" Margin="0,6,0,0">
+                        <TextBlock Text="Files to show" Foreground="#cdd6f4" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                        <TextBox x:Name="RecentFilesCountBox" Width="50"/>
+                    </StackPanel>
+                </StackPanel>
+
                 <!-- Open with (issue #178) -->
                 <TextBlock Text="OPEN WITH" Style="{StaticResource SectionHeader}"/>
                 <Border BorderBrush="#313244" BorderThickness="0,0,0,1" Margin="0,4,0,0"/>

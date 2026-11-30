@@ -69,6 +69,20 @@ public class AppSettings
     /// about ("Don't warn again for this checkout").
     /// </summary>
     public List<string> SharedCheckoutMutedKeys { get; set; } = [];
+
+    /// <summary>
+    /// Folders whose newest files the sidebar's "Recent files" section lists — typically where
+    /// an agent was told to save its output (<c>%USERPROFILE%\.copilot</c>). <c>%VAR%</c> and a
+    /// leading <c>~</c> are expanded at use. Empty = the section shows only a setup hint.
+    /// See <c>Services/RecentFiles</c>.
+    /// </summary>
+    public List<string> RecentFilesFolders { get; set; } = [];
+    /// <summary>Look in subfolders of <see cref="RecentFilesFolders"/> too (docs/, data/, …).</summary>
+    public bool RecentFilesIncludeSubfolders { get; set; } = true;
+    /// <summary>How many files the section lists (1–50).</summary>
+    public int RecentFilesCount { get; set; } = 10;
+    /// <summary>Whether the section is folded to its header. Remembered across runs.</summary>
+    public bool RecentFilesCollapsed { get; set; } = false;
     public bool ShowToastNotifications { get; set; } = false;
     public bool ShowNotificationSound { get; set; } = false;
     public string AnthropicApiKey { get; set; } = "";

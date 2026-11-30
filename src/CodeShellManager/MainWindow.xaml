@@ -382,6 +382,35 @@
                                     Padding="0,0,0,2"/>
                         </Grid>
                     </Border>
+                    <!-- Recent files: newest files in the folders from Settings → Recent files.
+                         Docked BELOW the session list, which keeps the rest of the height.
+                         Rows are built in code (MainWindow.RecentFiles.cs). -->
+                    <Border x:Name="RecentFilesSection" DockPanel.Dock="Bottom"
+                            BorderThickness="0,1,0,0" BorderBrush="#313244" Background="#181825">
+                        <DockPanel>
+                            <Border x:Name="RecentFilesHeader" DockPanel.Dock="Top" Padding="12,6,8,6"
+                                    Background="Transparent" Cursor="Hand"
+                                    ToolTip="Show or hide the newest files in your output folders"
+                                    MouseLeftButtonUp="RecentFilesHeader_MouseLeftButtonUp">
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock x:Name="RecentFilesHeaderText" Grid.Column="0" Text="▾ RECENT FILES"
+                                               Foreground="#6c7086" FontSize="10" FontWeight="Bold"
+                                               VerticalAlignment="Center"/>
+                                    <Button Grid.Column="1" Content="⚙" Style="{StaticResource ToolBtn}"
+                                            ToolTip="Choose folders (Settings)" Click="RecentFilesSettings_Click"
+                                            Width="22" Height="20" FontSize="11" Foreground="#6c7086"
+                                            VerticalAlignment="Center" Padding="0"/>
+                                </Grid>
+                            </Border>
+                            <views:UiaStackPanel x:Name="RecentFilesList"
+                                                 AutomationProperties.AutomationId="RecentFilesList"
+                                                 Margin="6,0,6,6"/>
+                        </DockPanel>
+                    </Border>
                     <ScrollViewer VerticalScrollBarVisibility="Auto">
                         <views:UiaStackPanel x:Name="SidebarSessionList" AutomationProperties.AutomationId="SidebarSessionList" Margin="6,6" Background="Transparent"/>
                     </ScrollViewer>

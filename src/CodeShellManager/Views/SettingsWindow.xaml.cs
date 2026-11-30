@@ -39,6 +39,10 @@ public partial class SettingsWindow : Window
             WarnOnCloseWhenBusy = current.WarnOnCloseWhenBusy,
             WarnOnSharedCheckout = current.WarnOnSharedCheckout,
             SharedCheckoutMutedKeys = current.SharedCheckoutMutedKeys.ToList(),
+            RecentFilesFolders = current.RecentFilesFolders.ToList(),
+            RecentFilesIncludeSubfolders = current.RecentFilesIncludeSubfolders,
+            RecentFilesCount = current.RecentFilesCount,
+            RecentFilesCollapsed = current.RecentFilesCollapsed,
             ShowToastNotifications = current.ShowToastNotifications,
             ShowNotificationSound = current.ShowNotificationSound,
             AnthropicApiKey = current.AnthropicApiKey,
@@ -115,6 +119,9 @@ public partial class SettingsWindow : Window
         _ = LoadUsageStatsAsync();
         ApiKeyBox.Password = _edited.AnthropicApiKey;
         LaunchCommandsBox.Text = string.Join("\r\n", _edited.LaunchCommands);
+        RecentFilesFoldersBox.Text = string.Join("\r\n", _edited.RecentFilesFolders);
+        RecentFilesSubfoldersCheck.IsChecked = _edited.RecentFilesIncludeSubfolders;
+        RecentFilesCountBox.Text = _edited.RecentFilesCount.ToString();
         UpdateOpenWithSummary();
 
         // Terminal font controls
@@ -228,6 +235,16 @@ public partial class SettingsWindow : Window
             .ToList();
         if (commands.Count > 0)
             _edited.LaunchCommands = commands;
+
+        _edited.RecentFilesFolders = RecentFilesFoldersBox.Text
+            .Split('\n', System.StringSplitOptions.RemoveEmptyEntries)
+            .Select(s => s.Trim().TrimEnd('\r').Trim())
+            .Where(s => s.Length > 0)
+            .Distinct(System.StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        _edited.RecentFilesIncludeSubfolders = RecentFilesSubfoldersCheck.IsChecked == true;
+        if (int.TryParse(RecentFilesCountBox.Text.Trim(), out int recentCount))
+            _edited.RecentFilesCount = System.Math.Clamp(recentCount, 1, 50);
 
         var selectedTag = (DefaultCommandCombo.SelectedItem as ComboBoxItem)?.Tag?.ToString();
         if (!string.IsNullOrEmpty(selectedTag))

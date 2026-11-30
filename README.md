@@ -83,6 +83,7 @@ Spotted something out of date? Competitors move fast. [Open an issue](https://gi
 - **Configurable launch commands** — customise the commands available in the New Session dialog
 - **Agent badge** — sessions running `claude`, `copilot`, `codex` or `gemini` get a visual indicator
 - **Screen status for Copilot CLI, Codex and Gemini** — agents that don't report their own state get working / needs-permission / finished indicators read from the bottom of their screen
+- **Recent files** — a sidebar section listing the newest files in the folders your agents save to (e.g. `~/.copilot`); click to open documents, data and images, show any file in its folder, or paste its path into the active session
 - **Shared-checkout warning** — starting a second agent session in a git checkout another agent is already using asks first and offers to create a git worktree instead; sessions that do share a checkout get a ⚠ marker with a one-click "Move to a new worktree…"
 - **Copilot auto-approve hook** — [`tools/copilot-hooks`](tools/copilot-hooks/README.md) auto-approves or denies Copilot CLI tool calls from a rules file
 - **Tray icon** — balloon notifications for alerts; double-click to bring the window forward

@@ -56,6 +56,22 @@ public partial class SessionViewModel : ObservableObject, IDisposable
     /// <summary>Set by MainWindow whenever another live session shares this session's RepoRoot.</summary>
     [ObservableProperty] private bool _hasWorktreeSiblings;
 
+    /// <summary>
+    /// <see cref="SharedCheckout.KeyFor"/> of the git checkout this session works in, or null
+    /// (not a repo, SSH, not resolved yet). Runtime only; set by MainWindow off the UI thread.
+    /// </summary>
+    [ObservableProperty] private string? _checkoutKey;
+
+    /// <summary>
+    /// Names of the other live AGENT sessions in this session's checkout — empty when it
+    /// shares with none (or this one is not an agent). Drives the "⚠ shared checkout" marker.
+    /// Set by MainWindow.RecomputeSharedCheckouts.
+    /// </summary>
+    [ObservableProperty] private IReadOnlyList<string> _sharedCheckoutOthers = [];
+
+    public bool HasSharedCheckout => SharedCheckoutOthers.Count > 0;
+    partial void OnSharedCheckoutOthersChanged(IReadOnlyList<string> value) => OnPropertyChanged(nameof(HasSharedCheckout));
+
     public PseudoTerminal? Pty { get; set; }
     public TerminalBridge? Bridge { get; set; }
     public AlertDetector? AlertDetector { get; set; }
@@ -717,6 +733,7 @@ public partial class SessionViewModel : ObservableObject, IDisposable
         GitBehind = null;
         GitChangeCount = 0;
         HasWorktreeSiblings = false;
+        CheckoutKey = null;
         // The user just pointed this session at a different folder, so whatever program
         // pushed git info via OSC 9001 was describing the old one. Let the local poller
         // back in until a program re-declares itself.

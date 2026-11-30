@@ -199,6 +199,7 @@ public partial class MainWindow : Window
             if (e.Action != System.Collections.Specialized.NotifyCollectionChangedAction.Move)
             {
                 RecomputeWorktreeSiblings();
+                RecomputeSharedCheckouts();
                 UpdateGroupTabIndicators();
             }
         };
@@ -738,7 +739,7 @@ public partial class MainWindow : Window
     private void NewSession_Click(object sender, RoutedEventArgs e) => OpenNewSessionDialog();
 
     private void OpenNewSessionDialog(string defaultFolder = "")
-        => OpenNewSessionDialogCore(defaultFolder, parent: null);
+        => _ = OpenNewSessionDialogCoreAsync(defaultFolder, parent: null);
 
     /// <summary>
     /// Opens the New Session dialog pre-filled with the parent session's folder, command, args.
@@ -746,9 +747,9 @@ public partial class MainWindow : Window
     /// GroupId + profile overrides (issue #27).
     /// </summary>
     private void OpenNewSessionDialogFromParent(SessionViewModel parent)
-        => OpenNewSessionDialogCore(parent.WorkingFolder, parent);
+        => _ = OpenNewSessionDialogCoreAsync(parent.WorkingFolder, parent);
 
-    private void OpenNewSessionDialogCore(string defaultFolder, SessionViewModel? parent)
+    private async Task OpenNewSessionDialogCoreAsync(string defaultFolder, SessionViewModel? parent)
     {
         var profiles = _vm.Settings.ImportWindowsTerminalProfiles
             ? Services.WindowsTerminalProfileService.GetProfiles()
@@ -784,6 +785,16 @@ public partial class MainWindow : Window
             _ = ReopenAndRemoveOnSuccessAsync(entry);
             return;
         }
+
+        // Another agent already in this checkout? Ask, and offer a worktree instead.
+        var kindChosen = dialog.IsRemote ? Models.SessionKind.Ssh
+            : dialog.IsWsl ? Models.SessionKind.Wsl : Models.SessionKind.Local;
+        string folderChosen = dialog.IsWsl
+            ? Services.WslDiscoveryService.ToUncPath(dialog.WslDistro, dialog.WslWorkingFolder)
+            : dialog.SelectedFolder;
+        var shared = await CheckSharedCheckoutAsync(folderChosen, dialog.SelectedCommand,
+            kindChosen, excludeSessionId: null, anywayLabel: "Open here anyway");
+        if (!shared.Proceed) return;
 
         // Group resolution priority:
         //   1. Explicit selection from the dialog (currently unused — no group picker there)
@@ -847,17 +858,29 @@ public partial class MainWindow : Window
         session.ProfileRetroEffect = dialog.ProfileRetroEffect ?? parent?.Session.ProfileRetroEffect;
         session.ProfileColorSchemeJson = dialog.ProfileColorSchemeJson ?? parent?.Session.ProfileColorSchemeJson;
 
-        _ = LaunchAndFollowUpWorktreesAsync(session, dialog.AdditionalWorktreePaths);
+        if (shared.WorktreePath is { } wtPath)
+        {
+            MoveSessionFolder(session, wtPath);
+            if (string.IsNullOrWhiteSpace(dialog.SessionName) && !string.IsNullOrWhiteSpace(shared.WorktreeName))
+                session.Name = shared.WorktreeName;
+        }
+
+        await LaunchAndFollowUpWorktreesAsync(session, dialog.AdditionalWorktreePaths);
     }
 
     /// <summary>
     /// Recreates a session from a <see cref="RecentlyClosedEntry"/> snapshot. Gets a fresh
     /// Id (so it's independent of the original) and goes through the normal launch path.
     /// Returns the created session; callers can verify it remained in
-    /// <c>_sessionManager.Sessions</c> after the await to confirm launch success.
+    /// <c>_sessionManager.Sessions</c> after the await to confirm launch success. Null when
+    /// the user cancelled at the shared-checkout question (nothing was created).
     /// </summary>
-    private async Task<ShellSession> ReopenClosedSessionAsync(RecentlyClosedEntry entry)
+    private async Task<ShellSession?> ReopenClosedSessionAsync(RecentlyClosedEntry entry)
     {
+        var shared = await CheckSharedCheckoutAsync(entry.WorkingFolder, entry.Command, entry.Kind,
+            excludeSessionId: null, anywayLabel: "Reopen here anyway");
+        if (!shared.Proceed) return null;
+
         var session = _sessionManager.CreateSession(
             entry.Name,
             entry.WorkingFolder,
@@ -878,6 +901,7 @@ public partial class MainWindow : Window
         // longer matches WslDistro/WslWorkingFolder (see CLAUDE.md "WSL Sessions" — the
         // UNC mirror invariant). Re-derive rather than trust the snapshot's WorkingFolder.
         Services.WslDiscoveryService.ResyncWslWorkingFolder(session);
+        if (shared.WorktreePath is { } wtPath) MoveSessionFolder(session, wtPath);
 
         session.ProfileFontFamily = entry.ProfileFontFamily;
         session.ProfileFontSize = entry.ProfileFontSize;
@@ -914,7 +938,8 @@ public partial class MainWindow : Window
     private async Task ReopenAndRemoveOnSuccessAsync(RecentlyClosedEntry entry)
     {
         var session = await ReopenClosedSessionAsync(entry);
-        if (_sessionManager.Sessions.Any(s => s.Id == session.Id))
+        // Null: the user cancelled at the shared-checkout question — keep the entry.
+        if (session != null && _sessionManager.Sessions.Any(s => s.Id == session.Id))
             _vm.RemoveRecentlyClosed(entry);
     }
 
@@ -976,6 +1001,12 @@ public partial class MainWindow : Window
     private async Task DuplicateSessionAsync(SessionViewModel parent)
     {
         var p = parent.Session;
+        // Duplicating an agent session is the commonest way to end up with two agents in one
+        // checkout. With "Create worktree instead" the duplicate starts in the new worktree.
+        var shared = await CheckSharedCheckoutAsync(p.WorkingFolder, p.Command, p.Kind,
+            excludeSessionId: null, anywayLabel: "Duplicate here anyway");
+        if (!shared.Proceed) return;
+
         string baseName = string.IsNullOrEmpty(p.Name) ? parent.DisplayName : p.Name;
         var clone = _sessionManager.CreateSession(
             DeriveDuplicateName(baseName),
@@ -986,6 +1017,11 @@ public partial class MainWindow : Window
             colorOverride: null,
             afterSessionId: parent.Id);
         InheritSessionKindFrom(clone, p);
+        if (shared.WorktreePath is { } wtPath)
+        {
+            MoveSessionFolder(clone, wtPath);
+            if (!string.IsNullOrWhiteSpace(shared.WorktreeName)) clone.Name = shared.WorktreeName;
+        }
         clone.ProfileFontFamily = p.ProfileFontFamily;
         clone.ProfileFontSize = p.ProfileFontSize;
         clone.ProfileFontWeight = p.ProfileFontWeight;
@@ -1999,6 +2035,29 @@ public partial class MainWindow : Window
         textPanel.Children.Add(folderText);
         textPanel.Children.Add(gitText);
         textPanel.Children.Add(worktreeText);
+        // "⚠ shared checkout" — another live agent session works in the same checkout.
+        // Display only: the row's click focuses the session; the fixes are in its context menu.
+        var sharedText = new TextBlock
+        {
+            Foreground = new SolidColorBrush(Color.FromRgb(0xf9, 0xe2, 0xaf)),
+            FontSize = 10,
+            Margin = new Thickness(0, 1, 0, 0),
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            Visibility = Visibility.Collapsed,
+        };
+        void UpdateSharedText()
+        {
+            if (vm.HasSharedCheckout)
+            {
+                sharedText.Text = $"⚠ shared checkout with {SharedCheckout.NameList(vm.SharedCheckoutOthers)}";
+                sharedText.ToolTip = SharedCheckout.Explanation(vm.SharedCheckoutOthers)
+                    + "\n\nRight-click → Move to a new worktree…";
+                sharedText.Visibility = Visibility.Visible;
+            }
+            else sharedText.Visibility = Visibility.Collapsed;
+        }
+        UpdateSharedText();
+        textPanel.Children.Add(sharedText);
         // OSC 7501 "working" — built collapsed, shown only while the program reports working.
         var workText = BuildWorkingIndicator(new Thickness(0, 1, 0, 0));
         UpdateWorkingIndicator(workText, vm, compact: false);
@@ -2182,6 +2241,8 @@ public partial class MainWindow : Window
 
                     case nameof(SessionViewModel.Command):
                         UpdateAgentBadge(sidebarClaudeBadge, vm.Command);
+                        // Edited from a shell to an agent or back: it counts, or stops counting.
+                        RecomputeSharedCheckouts();
                         break;
 
                     // One notification covers branch + dirty + loaded, however they were set
@@ -2200,6 +2261,12 @@ public partial class MainWindow : Window
                     case nameof(SessionViewModel.RepoRoot):
                         RecomputeWorktreeSiblings();
                         UpdateWorktreeText();
+                        // Resolved (or cleared by a folder edit): which checkout this is.
+                        _ = RefreshCheckoutKeyAsync(vm);
+                        break;
+
+                    case nameof(SessionViewModel.SharedCheckoutOthers):
+                        UpdateSharedText();
                         break;
 
                     case nameof(SessionViewModel.HasWorktreeSiblings):
@@ -3532,6 +3599,17 @@ public partial class MainWindow : Window
 
             menu.Items.Add(new System.Windows.Controls.Separator());
 
+            // Shared with another agent: the fixes first, where they are seen.
+            if (vm.HasSharedCheckout)
+            {
+                foreach (var item in SharedCheckoutMenuItems(vm))
+                {
+                    item.Header = "⚠ " + item.Header;
+                    menu.Items.Add(item);
+                }
+                menu.Items.Add(new System.Windows.Controls.Separator());
+            }
+
             var dupItem = new System.Windows.Controls.MenuItem { Header = "Duplicate session" };
             dupItem.Click += async (_, _) => await DuplicateSessionAsync(vm);
             menu.Items.Add(dupItem);
@@ -3693,22 +3771,29 @@ public partial class MainWindow : Window
 
     // ── Worktree creation ─────────────────────────────────────────────────────
 
-    private async Task OpenNewWorktreeDialogAsync(SessionViewModel source)
+    /// <summary>
+    /// The New Worktree dialog for the repository <paramref name="folder"/> is in, then
+    /// <c>git worktree add</c>. Returns the new worktree's folder (Windows form) and the
+    /// session name the user typed, or null when cancelled, not a repo, or git failed — the
+    /// last two already explained to the user.
+    /// </summary>
+    private async Task<(string Path, string SessionName)?> PromptAndCreateWorktreeAsync(
+        string folder, string? knownRepoRoot, string? currentBranch)
     {
-        string? repoRoot = source.RepoRoot
-            ?? await GitService.GetRepoRootAsync(source.Session.WorkingFolder);
+        string? repoRoot = !string.IsNullOrEmpty(knownRepoRoot)
+            ? knownRepoRoot
+            : await GitService.GetRepoRootAsync(folder);
         if (string.IsNullOrEmpty(repoRoot))
         {
             MessageBox.Show(this,
-                $"'{source.Session.WorkingFolder}' is not inside a git repository.",
+                $"'{folder}' is not inside a git repository.",
                 "Not a git repo", MessageBoxButton.OK, MessageBoxImage.Information);
-            return;
+            return null;
         }
 
         var branches = await GitService.ListBranchesAsync(repoRoot);
-        string currentBranch = source.GitBranch ?? "";
-        var dlg = new NewWorktreeDialog(repoRoot, currentBranch, branches) { Owner = this };
-        if (dlg.ShowDialog() != true) return;
+        var dlg = new NewWorktreeDialog(repoRoot, currentBranch ?? "", branches) { Owner = this };
+        if (dlg.ShowDialog() != true) return null;
 
         var (ok, err) = await GitService.CreateWorktreeAsync(
             repoRoot, dlg.TargetPath, dlg.BranchOrRef, dlg.CreateBranch);
@@ -3716,13 +3801,27 @@ public partial class MainWindow : Window
         {
             MessageBox.Show(this, "git worktree add failed:\n\n" + err,
                 "Worktree error", MessageBoxButton.OK, MessageBoxImage.Error);
-            return;
+            return null;
         }
+        // Windows form, so "Open in Explorer" works (forward slashes opened Documents, see
+        // "Opening a folder in Explorer") — but a Linux path typed for a WSL repo stays as
+        // typed: GetFullPath would turn /home/u/wt into C:\home\u\wt.
+        string path = dlg.TargetPath.StartsWith('/')
+            ? dlg.TargetPath
+            : Services.FolderOpener.WindowsPath(dlg.TargetPath);
+        return (path, dlg.SessionName);
+    }
+
+    /// <returns>The new session, or null when nothing was created (cancelled, not a repo, git failed).</returns>
+    private async Task<ShellSession?> OpenNewWorktreeDialogAsync(SessionViewModel source)
+    {
+        var created = await PromptAndCreateWorktreeAsync(source.Session.WorkingFolder, source.RepoRoot, source.GitBranch);
+        if (created is not { } wt) return null;
 
         // Clone the source session config into a new session pointing at the worktree.
         var newSession = _sessionManager.CreateSession(
-            dlg.SessionName,
-            dlg.TargetPath,
+            wt.SessionName,
+            wt.Path,
             source.Session.Command,
             source.Session.Args,
             string.IsNullOrEmpty(source.Session.GroupId) ? null : source.Session.GroupId,
@@ -3741,6 +3840,7 @@ public partial class MainWindow : Window
 
         SeedRunCommandsAsync(newSession);
         await LaunchSessionAsync(newSession);
+        return newSession;
     }
 
     // ── Sidebar drag-and-drop ─────────────────────────────────────────────────
@@ -4736,6 +4836,49 @@ public partial class MainWindow : Window
         var workChip = BuildWorkingIndicator(new Thickness(0, 0, 8, 0));
         UpdateWorkingIndicator(workChip, vm, compact: true);
         DockPanel.SetDock(workChip, Dock.Right);
+
+        // "⚠ shared" — another live agent session works in this checkout. Click for the fixes.
+        var sharedChip = new Border
+        {
+            Background = new SolidColorBrush(Color.FromArgb(0x28, 0xf9, 0xe2, 0xaf)),
+            BorderBrush = new SolidColorBrush(Color.FromArgb(0x70, 0xf9, 0xe2, 0xaf)),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(3),
+            Padding = new Thickness(5, 1, 5, 1),
+            Margin = new Thickness(0, 0, 8, 0),
+            VerticalAlignment = VerticalAlignment.Center,
+            Cursor = System.Windows.Input.Cursors.Hand,
+            Visibility = Visibility.Collapsed,
+            Child = new TextBlock
+            {
+                Text = "⚠ shared",
+                Foreground = new SolidColorBrush(Color.FromRgb(0xf9, 0xe2, 0xaf)),
+                FontSize = 10,
+                FontWeight = FontWeights.SemiBold,
+            },
+        };
+        void UpdateSharedChip()
+        {
+            sharedChip.Visibility = vm.HasSharedCheckout ? Visibility.Visible : Visibility.Collapsed;
+            sharedChip.ToolTip = vm.HasSharedCheckout
+                ? SharedCheckout.Explanation(vm.SharedCheckoutOthers) + "\n\nClick to move this session to a new worktree."
+                : null;
+        }
+        UpdateSharedChip();
+        sharedChip.MouseLeftButtonUp += (_, e) =>
+        {
+            var menu = BuildSharedCheckoutMenu(vm);
+            menu.PlacementTarget = sharedChip;
+            menu.Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom;
+            menu.IsOpen = true;
+            e.Handled = true;
+        };
+        vm.PropertyChanged += (_, args) =>
+        {
+            if (args.PropertyName == nameof(SessionViewModel.SharedCheckoutOthers))
+                Dispatcher.Invoke(UpdateSharedChip);
+        };
+        DockPanel.SetDock(sharedChip, Dock.Right);
         DockPanel.SetDock(claudeBadge, Dock.Left);
         DockPanel.SetDock(titleBlock, Dock.Left);
         // Dock.Right children are stacked right-to-left in declaration order, so this
@@ -4753,6 +4896,7 @@ public partial class MainWindow : Window
         toolbarContent.Children.Add(playBtn);
         toolbarContent.Children.Add(gitChip);
         toolbarContent.Children.Add(workChip);
+        toolbarContent.Children.Add(sharedChip);
         toolbarContent.Children.Add(claudeBadge);
         toolbarContent.Children.Add(titleBlock);
         toolbarContent.Children.Add(folderBlock);
@@ -5485,6 +5629,17 @@ public partial class MainWindow : Window
     /// </summary>
     private async Task WakeSessionAsync(ShellSession session)
     {
+        // Cancel keeps it asleep. A worktree moves this session there before it starts — a
+        // sleeping session has done nothing since, so there is no running work to strand.
+        var shared = await CheckSharedCheckoutAsync(session.WorkingFolder, session.Command, session.Kind,
+            excludeSessionId: session.Id, anywayLabel: "Wake here anyway");
+        if (!shared.Proceed) return;
+        if (shared.WorktreePath is { } wtPath)
+        {
+            MoveSessionFolder(session, wtPath);
+            if (!string.IsNullOrWhiteSpace(shared.WorktreeName)) session.Name = shared.WorktreeName;
+        }
+
         session.IsDormant = false;
         if (_dormantSidebarItems.TryGetValue(session.Id, out var dormantItem))
         {
@@ -6057,6 +6212,12 @@ public partial class MainWindow : Window
             _vm.Settings.AutoResumeClaude = edited.AutoResumeClaude;
             _vm.Settings.ClaudeLaunchStaggerMs = edited.ClaudeLaunchStaggerMs;
             _vm.Settings.AutoFocusTerminalOnSelect = edited.AutoFocusTerminalOnSelect;
+            // WarnOnCloseWhenBusy was edited in the dialog but never copied back here, so
+            // unticking it in Settings had no effect.
+            _vm.Settings.WarnOnCloseWhenBusy = edited.WarnOnCloseWhenBusy;
+            _vm.Settings.WarnOnSharedCheckout = edited.WarnOnSharedCheckout;
+            _vm.Settings.SharedCheckoutMutedKeys = edited.SharedCheckoutMutedKeys;
+            RecomputeSharedCheckouts();
             _vm.Settings.ShowToastNotifications = edited.ShowToastNotifications;
             _vm.Settings.ShowNotificationSound = edited.ShowNotificationSound;
             _vm.Settings.AnthropicApiKey = edited.AnthropicApiKey;

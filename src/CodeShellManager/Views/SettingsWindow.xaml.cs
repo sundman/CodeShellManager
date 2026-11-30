@@ -10,6 +10,7 @@ namespace CodeShellManager.Views;
 public partial class SettingsWindow : Window
 {
     private readonly AppSettings _edited;
+    private readonly bool _warnSharedWasOn;
     private readonly SearchService? _searchService;
 
     public AppSettings EditedSettings => _edited;
@@ -26,6 +27,8 @@ public partial class SettingsWindow : Window
         _searchService = searchService;
         InitializeComponent();
 
+        _warnSharedWasOn = current.WarnOnSharedCheckout;
+
         // Clone the settings so we edit a copy
         _edited = new AppSettings
         {
@@ -34,6 +37,8 @@ public partial class SettingsWindow : Window
             ClaudeLaunchStaggerMs = current.ClaudeLaunchStaggerMs,
             AutoFocusTerminalOnSelect = current.AutoFocusTerminalOnSelect,
             WarnOnCloseWhenBusy = current.WarnOnCloseWhenBusy,
+            WarnOnSharedCheckout = current.WarnOnSharedCheckout,
+            SharedCheckoutMutedKeys = current.SharedCheckoutMutedKeys.ToList(),
             ShowToastNotifications = current.ShowToastNotifications,
             ShowNotificationSound = current.ShowNotificationSound,
             AnthropicApiKey = current.AnthropicApiKey,
@@ -72,6 +77,7 @@ public partial class SettingsWindow : Window
         ClaudeLaunchStaggerBox.Text = _edited.ClaudeLaunchStaggerMs.ToString();
         AutoFocusTerminalOnSelectCheck.IsChecked = _edited.AutoFocusTerminalOnSelect;
         WarnOnCloseWhenBusyCheck.IsChecked = _edited.WarnOnCloseWhenBusy;
+        WarnOnSharedCheckoutCheck.IsChecked = _edited.WarnOnSharedCheckout;
         ShowToastCheck.IsChecked = _edited.ShowToastNotifications;
         ShowNotificationSoundCheck.IsChecked = _edited.ShowNotificationSound;
         ShowGitBranchCheck.IsChecked = _edited.ShowGitBranch;
@@ -182,6 +188,10 @@ public partial class SettingsWindow : Window
             _edited.ClaudeLaunchStaggerMs = staggerMs;
         _edited.AutoFocusTerminalOnSelect = AutoFocusTerminalOnSelectCheck.IsChecked == true;
         _edited.WarnOnCloseWhenBusy = WarnOnCloseWhenBusyCheck.IsChecked == true;
+        _edited.WarnOnSharedCheckout = WarnOnSharedCheckoutCheck.IsChecked == true;
+        // Turning the warning back on is also the way to undo every "don't warn again".
+        if (_edited.WarnOnSharedCheckout && !_warnSharedWasOn)
+            _edited.SharedCheckoutMutedKeys.Clear();
         _edited.ShowToastNotifications = ShowToastCheck.IsChecked == true;
         _edited.ShowNotificationSound = ShowNotificationSoundCheck.IsChecked == true;
         _edited.ShowGitBranch = ShowGitBranchCheck.IsChecked == true;

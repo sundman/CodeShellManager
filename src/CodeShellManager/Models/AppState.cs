@@ -58,6 +58,17 @@ public class AppSettings
     /// See <c>Services/SessionBusyRules</c>.
     /// </summary>
     public bool WarnOnCloseWhenBusy { get; set; } = true;
+    /// <summary>
+    /// Ask before starting an agent session in a git checkout another live agent session is
+    /// already using, and offer a worktree instead; also shows the "⚠ shared checkout" marker.
+    /// See <c>Services/SharedCheckout</c>.
+    /// </summary>
+    public bool WarnOnSharedCheckout { get; set; } = true;
+    /// <summary>
+    /// <see cref="Services.SharedCheckout.KeyFor"/> keys of checkouts the user said not to warn
+    /// about ("Don't warn again for this checkout").
+    /// </summary>
+    public List<string> SharedCheckoutMutedKeys { get; set; } = [];
     public bool ShowToastNotifications { get; set; } = false;
     public bool ShowNotificationSound { get; set; } = false;
     public string AnthropicApiKey { get; set; } = "";

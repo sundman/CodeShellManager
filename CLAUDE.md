@@ -991,6 +991,65 @@ own. `TerminalBridge.TryPasteToAgentAsync` then returns false (it also gives up 
 Copilot, not in CSM. See its README. Whether Copilot honours an `allow` decision without
 prompting is still unverified, while `deny` is honoured.
 
+## Shared checkouts (two agents in one folder)
+
+Two agent sessions in one git checkout edit the same files and the same index. One
+overwrites the other's change, or stages and commits the other's half-finished work.
+`Services/SharedCheckout` (WPF-free, `SharedCheckoutTests`) decides when that is the case.
+`MainWindow.SharedCheckout.cs` acts on it in two places.
+
+**What counts.**
+- The unit is the **checkout**: `SharedCheckout.CheckoutRoot` walks up to the nearest
+  folder holding a `.git` folder or file, in `GitWorktrees.Canonical` form. `C:\repo` and
+  `C:\repo\src` are one checkout. Two linked worktrees of one repository are two, which is
+  the fix, not the problem; that includes a worktree nested in the main checkout's
+  `.worktrees/`, whose `.git` file is found first.
+- Keys go through `GitWorktrees.BusyKey`, so Windows paths compare case-insensitively and
+  WSL paths case-sensitively below the distro name.
+- **Only agents count** (`AgentDetector`). A `pwsh` / "(PS)" session beside its agent is the
+  normal setup and is never flagged. SSH sessions are skipped, since there is no local
+  checkout. Sleeping sessions are not counted, since they edit nothing.
+
+**1. Asked before a launch** — `CheckSharedCheckoutAsync`, called by:
+- **New session** (`OpenNewSessionDialogCoreAsync`, after the dialog)
+- **Duplicate** (`DuplicateSessionAsync`, the commonest way into this)
+- **Wake** (`WakeSessionAsync`, excluding the session itself)
+- **Reopen** (`ReopenClosedSessionAsync`, which now returns null on cancel, and
+  `ReopenAndRemoveOnSuccessAsync` keeps the entry then)
+
+The **restore loop** and **restart** do not ask: restored sessions were already together, and
+a restart is the same session in the same folder. `Views/SharedCheckoutDialog` offers
+**Create worktree instead** (default, Enter), **Open / Duplicate / Wake / Reopen here
+anyway**, and **Cancel** (Esc). Cancel creates nothing, and a wake leaves the session asleep.
+"Create worktree instead" runs `PromptAndCreateWorktreeAsync`, the New Worktree dialog plus
+`git worktree add`, factored out of `OpenNewWorktreeDialogAsync`. The session then starts in
+the worktree through `MoveSessionFolder`, which keeps a WSL session's UNC mirror and
+`WslWorkingFolder` in step.
+
+**2. Marked while true** — `RecomputeSharedCheckouts` sets
+`SessionViewModel.SharedCheckoutOthers` (names). It shows as an amber
+`⚠ shared checkout with …` line on the sidebar row, which is display only because a row click
+focuses the session, and as a `⚠ shared` chip on the terminal toolbar. Clicking the chip, or
+the row's right-click menu, offers:
+- **Move to a new worktree…**: the existing worktree flow copies the session there, then the
+  original is closed through `RequestCloseSession`, so the busy question still applies. The
+  conversation does not follow, because Claude's resume and `copilot --continue` are
+  per-folder. That is why the launch-time question matters more.
+- **Don't warn for this checkout**
+
+`SessionViewModel.CheckoutKey` is resolved off the UI thread in `RefreshCheckoutKeyAsync`
+when `RepoRoot` lands, and cleared by `ReloadGitInfoAsync` on a folder edit. The recompute
+runs on collection changes, on a command edit (shell ↔ agent) and after Settings.
+`CheckSharedCheckoutAsync` first fills keys still missing (`EnsureCheckoutKeysAsync`), so a
+session whose repo root hasn't resolved yet still counts.
+
+**Settings.**
+- `AppSettings.WarnOnSharedCheckout` (default true; Settings checkbox) turns both parts off.
+- `SharedCheckoutMutedKeys` holds the "don't warn for this checkout" keys. Turning the
+  setting back on from off clears them.
+- Fixed alongside: Settings never copied `WarnOnCloseWhenBusy` back, so unticking it there
+  did nothing.
+
 ## Closing busy sessions (app close, Ctrl+W, ✕, Close menus)
 
 `OnClosing` first calls `ConfirmCloseWithBusySessions`: if any live session is busy, an owned
@@ -1448,6 +1507,7 @@ block the user and shutdown does).
 Persisted in `state.json`. Key settings:
 - `AutoRestoreSessions` — restore open sessions on next launch
 - `WarnOnCloseWhenBusy` (default true) — ask before closing the app or a session while it is busy; see "Closing the app while sessions are busy".
+- `WarnOnSharedCheckout` (default true) — ask before an agent session starts in a git checkout another live agent session uses, offer a worktree, and mark such sessions; `SharedCheckoutMutedKeys` holds the checkouts muted from the dialog or marker. See "Shared checkouts".
 - `AutoResumeClaude` — when restoring, append `--resume <sessionId>` to claude commands so the prior conversation is picked up. Toggle off if you want fresh sessions on restart.
 - `ClaudeLaunchStaggerMs` (default 2000) — flat delay between consecutive Claude launches, and the cap on the post-exit settle at shutdown. The Claude CLI rewrites its config unlocked on startup and exit, so two `claude.exe` doing it at once can lose each other's updates. Evidence this is real: a machine here had two orphaned `.claude.json.tmp.<pid>.<hash>` files with the same timestamp and different pids.
 

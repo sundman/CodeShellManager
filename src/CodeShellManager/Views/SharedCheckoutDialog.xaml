@@ -1,0 +1,38 @@
+<Window x:Class="CodeShellManager.Views.SharedCheckoutDialog"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Shared checkout" SizeToContent="Height" Width="460"
+        WindowStartupLocation="CenterOwner" ResizeMode="NoResize"
+        Background="#1e1e2e" Foreground="#cdd6f4"
+        FontFamily="Segoe UI"
+        ShowInTaskbar="False">
+    <!-- Asked before a session starts in a checkout another agent session is already using.
+         Same look as BusySessionsDialog. Owned window, not an overlay: see "Session Spinners". -->
+    <StackPanel Margin="16,14,16,14">
+        <TextBlock x:Name="HeadlineText" Foreground="#f9e2af" FontSize="13" FontWeight="SemiBold"
+                   TextWrapping="Wrap"/>
+        <TextBlock x:Name="DetailText" Foreground="#a6adc8" FontSize="11.5" Margin="0,6,0,0" TextWrapping="Wrap"/>
+        <TextBlock x:Name="FolderText" Foreground="#6c7086" FontSize="11" Margin="0,8,0,0"
+                   FontFamily="Consolas" TextTrimming="CharacterEllipsis"/>
+
+        <CheckBox x:Name="MuteCheck" Content="Don't warn again for this checkout"
+                  Foreground="#6c7086" FontSize="11" Margin="0,12,0,0"/>
+        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,12,0,0">
+            <Button x:Name="WorktreeBtn" AutomationProperties.AutomationId="SharedWorktreeBtn"
+                    Content="Create worktree instead" Padding="12,6" Margin="0,0,8,0"
+                    Background="#89b4fa" Foreground="#1e1e2e"
+                    BorderThickness="0" Cursor="Hand" IsDefault="True"
+                    Click="Worktree_Click"/>
+            <Button x:Name="AnywayBtn" AutomationProperties.AutomationId="SharedOpenAnywayBtn"
+                    Content="Open here anyway" Padding="12,6" Margin="0,0,8,0"
+                    Background="#45475a" Foreground="#f9e2af"
+                    BorderThickness="0" Cursor="Hand"
+                    Click="Anyway_Click"/>
+            <Button x:Name="CancelBtn" AutomationProperties.AutomationId="SharedCancelBtn"
+                    Content="Cancel" Padding="12,6"
+                    Background="#313244" Foreground="#cdd6f4"
+                    BorderThickness="0" Cursor="Hand" IsCancel="True"
+                    Click="Cancel_Click"/>
+        </StackPanel>
+    </StackPanel>
+</Window>

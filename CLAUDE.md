@@ -1128,6 +1128,24 @@ events, because events are lossy (buffer overflow, renames, deletes) and the fol
 
 Nothing is persisted: the list is rebuilt from disk at each start.
 
+## Clipboard and image paste
+
+Every paste gesture goes through the host: Ctrl+V, Ctrl+Shift+V and right-click. The page
+(`terminal-init.js`) swallows the key and blocks the browser's own `paste` event, then posts
+`getClipboard`. The text goes back through `term.paste()`, so bracketed paste applies.
+
+**An image or copied files forward Ctrl+V instead.** With no text on the clipboard,
+`TerminalBridge` writes the keystroke itself (0x16) to the PTY. Agent CLIs such as Copilot
+CLI and Claude Code read the system clipboard themselves when they receive Ctrl+V, which is
+how image paste works in Windows Terminal.
+- Before this, the key was swallowed and nothing was pasted, so a screenshot could never be
+  pasted into Copilot.
+- Text wins when both are present.
+- Only 0x16 is ever forwarded, and it raises `UserInput` like typed input.
+- The rule is `Services/ClipboardPaste.Decide` (`ClipboardPasteTests`).
+- In a WSL session the program inside Linux cannot read a Windows clipboard image, so
+  nothing happens there.
+
 ## Closing busy sessions (app close, Ctrl+W, ✕, Close menus)
 
 `OnClosing` first calls `ConfirmCloseWithBusySessions`: if any live session is busy, an owned

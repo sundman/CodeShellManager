@@ -716,14 +716,46 @@ public sealed class TerminalBridge : IDisposable
                     // bracketed paste mode (CSI ?2004h) is honored. Apps like Claude Code
                     // require the \e[200~ ... \e[201~ markers to treat multi-line input as
                     // a single paste rather than submitting on the first newline.
+                    //
+                    // No text but an image (a screenshot) or copied files: send the Ctrl+V
+                    // keystroke itself, so an agent CLI reads the clipboard on its own — that
+                    // is how image paste works in Windows Terminal. The page swallows the
+                    // key to do this round trip, so without the forward the program never saw
+                    // it. Only 0x16 is ever forwarded, whatever the page asks for.
                     WpfApplication.Current?.Dispatcher.Invoke(() =>
                     {
-                        if (!WpfClipboard.ContainsText()) return;
-                        string text = WpfClipboard.GetText();
-                        if (string.IsNullOrEmpty(text)) return;
-                        string pasteJson = JsonSerializer.Serialize(new { type = "paste", data = text });
-                        try { _webView.CoreWebView2?.PostWebMessageAsString(pasteJson); }
-                        catch { }
+                        bool hasText = false, hasImage = false, hasFiles = false;
+                        try
+                        {
+                            hasText = WpfClipboard.ContainsText();
+                            if (!hasText)
+                            {
+                                hasImage = WpfClipboard.ContainsImage();
+                                hasFiles = WpfClipboard.ContainsFileDropList();
+                            }
+                        }
+                        catch { return; }   // clipboard held by another process
+
+                        switch (Services.ClipboardPaste.Decide(hasText, hasImage, hasFiles))
+                        {
+                            case Services.ClipboardPasteAction.PasteText:
+                            {
+                                string text;
+                                try { text = WpfClipboard.GetText(); } catch { return; }
+                                if (string.IsNullOrEmpty(text)) return;
+                                string pasteJson = JsonSerializer.Serialize(new { type = "paste", data = text });
+                                try { _webView.CoreWebView2?.PostWebMessageAsString(pasteJson); }
+                                catch { }
+                                break;
+                            }
+                            case Services.ClipboardPasteAction.ForwardKey:
+                                if (_pty == null) return;
+                                Trace("PASTE no text on clipboard (image/files): forwarding Ctrl+V to the program");
+                                _pty.Write(Services.ClipboardPaste.CtrlV);
+                                // A key the user pressed, like the 'input' path.
+                                UserInput?.Invoke();
+                                break;
+                        }
                     });
                     break;
 

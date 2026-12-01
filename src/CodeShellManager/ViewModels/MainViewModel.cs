@@ -52,6 +52,44 @@ public partial class MainViewModel : ObservableObject, IDisposable
     /// <summary>Guard so layout assignments driven by state-load or per-group restore don't write back to GroupLayouts.</summary>
     private bool _suppressLayoutPersist;
 
+    /// <summary>
+    /// The layout to return to while a pane is maximized (Single). Null = not maximized.
+    /// Any other layout change — a layout button, a per-group switch — ends the maximize.
+    /// </summary>
+    [ObservableProperty] private LayoutMode? _layoutBeforeMaximize;
+    private bool _inMaximizeToggle;
+    private bool _loadingLayout;
+
+    public bool IsMaximized => LayoutBeforeMaximize != null;
+
+    /// <summary>
+    /// Maximize: remember the current layout and switch to Single. Restore: return to it.
+    /// A no-op maximize when already in Single. The swap is not written to GroupLayouts,
+    /// so a group keeps its real layout while one of its panes is maximized.
+    /// </summary>
+    public void ToggleMaximize()
+    {
+        LayoutMode target;
+        LayoutMode? before;
+        if (LayoutBeforeMaximize is { } prev) { target = prev; before = null; }
+        else if (Layout != LayoutMode.Single) { target = LayoutMode.Single; before = Layout; }
+        else return;
+
+        _inMaximizeToggle = true;
+        _suppressLayoutPersist = true;
+        try
+        {
+            LayoutBeforeMaximize = before;
+            Layout = target;
+        }
+        finally
+        {
+            _suppressLayoutPersist = false;
+            _inMaximizeToggle = false;
+        }
+        _ = SaveStateAsync();
+    }
+
     /// <summary>Tracks the previous effective group key so the per-group handler can save the old slot before switching.</summary>
     private string _lastEffectiveLayoutKey = GroupFilter.AllKey;
 
@@ -122,12 +160,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
     }
 
     /// <summary>Returns true when the session matches the current group filter.</summary>
-    public bool SessionMatchesActiveGroup(SessionViewModel vm)
-    {
-        if (ActiveGroupId == null) return true;
-        if (ActiveGroupId == GroupFilter.Ungrouped) return string.IsNullOrEmpty(vm.GroupId);
-        return vm.GroupId == ActiveGroupId;
-    }
+    public bool SessionMatchesActiveGroup(SessionViewModel vm) => vm.Session.IsOnPage(ActiveGroupId);
 
     /// <summary>
     /// The group the main grid is currently scoped to, accounting for display mode:
@@ -151,15 +184,23 @@ public partial class MainViewModel : ObservableObject, IDisposable
     }
 
     /// <summary>Like <see cref="SessionMatchesActiveGroup"/> but uses <see cref="EffectiveActiveGroupId"/>.</summary>
-    public bool SessionMatchesEffectiveGroup(SessionViewModel vm)
-    {
-        var eff = EffectiveActiveGroupId;
-        if (eff == null) return true;
-        if (eff == GroupFilter.Ungrouped) return string.IsNullOrEmpty(vm.GroupId);
-        return vm.GroupId == eff;
-    }
+    public bool SessionMatchesEffectiveGroup(SessionViewModel vm) => vm.Session.IsOnPage(EffectiveActiveGroupId);
 
     public bool IsSelected(string sessionId) => SelectedSessionIds.Contains(sessionId);
+
+    /// <summary>
+    /// The layout a page (group key: null = All, <see cref="GroupFilter.Ungrouped"/>, or a
+    /// group id) shows: the live one for the current page, else its remembered one, else
+    /// the current layout (what switching there would keep).
+    /// </summary>
+    public LayoutMode LayoutForPage(string? groupKey)
+    {
+        var current = LayoutBeforeMaximize ?? Layout;
+        string key = groupKey ?? GroupFilter.AllKey;
+        if (key == CurrentLayoutKey || !Settings.PerGroupLayout) return current;
+        return _appState.GroupLayouts.TryGetValue(key, out var s) && Enum.TryParse<LayoutMode>(s, out var lm)
+            ? lm : current;
+    }
 
     public void ClearSelection()
     {
@@ -212,6 +253,18 @@ public partial class MainViewModel : ObservableObject, IDisposable
         _ = SaveStateAsync();
     }
 
+    /// <summary>Shows sessions on a page as well, or takes them off it, keeping their other pages.</summary>
+    public void SetSessionsOnPage(IEnumerable<string> sessionIds, string groupId, bool on)
+    {
+        foreach (var id in sessionIds)
+            _sessionManager.SetSessionOnPage(id, groupId, on);
+        SessionMembershipChanged?.Invoke();
+        _ = SaveStateAsync();
+    }
+
+    /// <summary>Key for the current page's pins and layout (<see cref="GroupFilter.AllKey"/> for All).</summary>
+    public string CurrentPageKey => EffectiveActiveGroupId ?? GroupFilter.AllKey;
+
     private static int IndexOf(IReadOnlyList<string> list, string value)
     {
         for (int i = 0; i < list.Count; i++)
@@ -224,11 +277,15 @@ public partial class MainViewModel : ObservableObject, IDisposable
         _appState = await _stateService.LoadAsync();
         _sessionManager.LoadFromState(_appState);
         _suppressLayoutPersist = true;
+        _loadingLayout = true;
         try
         {
             Layout = Enum.TryParse<LayoutMode>(_appState.LastLayout, out var lm) ? lm : LayoutMode.Single;
+            LayoutBeforeMaximize = Layout == LayoutMode.Single
+                && Enum.TryParse<LayoutMode>(_appState.LayoutBeforeMaximize, out var pm)
+                && pm != LayoutMode.Single ? pm : null;
         }
-        finally { _suppressLayoutPersist = false; }
+        finally { _suppressLayoutPersist = false; _loadingLayout = false; }
 
         // Legacy migration: pre-enum installs persisted "ShowGroupsTab=false" to hide
         // the strip. Translate to the new enum on first load with the new code.
@@ -248,6 +305,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
 
         _sessionManager.PopulateState(_appState);
         _appState.LastLayout = Layout.ToString();
+        _appState.LayoutBeforeMaximize = LayoutBeforeMaximize?.ToString();
         await _stateService.SaveAsync(_appState);
     }
 
@@ -564,10 +622,15 @@ public partial class MainViewModel : ObservableObject, IDisposable
 
     partial void OnLayoutChanged(LayoutMode value)
     {
+        // Any layout change that isn't the maximize toggle itself ends the maximize.
+        if (!_inMaximizeToggle && LayoutBeforeMaximize != null && !_loadingLayout)
+            LayoutBeforeMaximize = null;
         if (_suppressLayoutPersist) return;
         if (!Settings.PerGroupLayout) return;
         _appState.GroupLayouts[CurrentLayoutKey] = value.ToString();
     }
+
+    partial void OnLayoutBeforeMaximizeChanged(LayoutMode? value) => OnPropertyChanged(nameof(IsMaximized));
 
     partial void OnActiveGroupIdChanged(string? oldValue, string? newValue) => HandleEffectiveGroupChanged();
 
@@ -597,7 +660,8 @@ public partial class MainViewModel : ObservableObject, IDisposable
         bool seeded = false;
         if (!_appState.GroupLayouts.ContainsKey(oldKey))
         {
-            _appState.GroupLayouts[oldKey] = Layout.ToString();
+            // While maximized, the group's real layout is the one being returned to.
+            _appState.GroupLayouts[oldKey] = (LayoutBeforeMaximize ?? Layout).ToString();
             seeded = true;
         }
 

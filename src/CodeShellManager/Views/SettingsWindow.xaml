@@ -206,9 +206,9 @@
 
                 <CheckBox x:Name="AutoRestoreCheck" Content="Auto-restore sessions on startup"
                           Margin="0,12,0,0"/>
-                <CheckBox x:Name="AutoResumeClaudeCheck" Content="Auto-resume Claude sessions on restore"
+                <CheckBox x:Name="AutoResumeClaudeCheck" Content="Auto-resume Claude and Copilot sessions on restore"
                           Margin="0,4,0,0"
-                          ToolTip="When restoring sessions, append --resume &lt;sessionId&gt; to claude commands so Claude picks up the previous conversation."/>
+                          ToolTip="When restoring sessions, append --resume &lt;sessionId&gt; to claude and copilot commands so each pane picks up its previous conversation."/>
                 <CheckBox x:Name="AutoFocusTerminalOnSelectCheck" Content="Auto-focus terminal when selecting a session"
                           Margin="0,4,0,0"
                           ToolTip="When clicking a session in the sidebar (or cycling with Ctrl+Tab), move keyboard focus into the terminal so you can start typing immediately."/>
@@ -244,21 +244,21 @@
                                    Foreground="#6c7086" FontSize="10" Margin="0,4,0,0" TextWrapping="Wrap"/>
                     </StackPanel>
                     <StackPanel Margin="0,4,0,4">
-                        <TextBlock Text="Session group display" Style="{StaticResource Label}"/>
+                        <TextBlock Text="Session pages" Style="{StaticResource Label}"/>
                         <ComboBox x:Name="GroupDisplayModeCombo">
-                            <ComboBoxItem Content="None (flat list, no groups)" Tag="None"/>
+                            <ComboBoxItem Content="None (flat list, no pages)" Tag="None"/>
                             <ComboBoxItem Content="Vertical filter strip" Tag="FilterStrip"/>
                             <ComboBoxItem Content="Inline collapsible headers" Tag="InlineHeaders"/>
                         </ComboBox>
-                        <TextBlock Text="Filter strip = one group view at a time, via a tab strip. Inline headers = all groups visible at once, expand/collapse per group."
+                        <TextBlock Text="Filter strip = one page at a time, via page tabs above the grid and a strip beside the sidebar (Ctrl+PgUp / Ctrl+PgDn to switch). Inline headers = all pages visible at once in the sidebar, expand/collapse per page."
                                    Foreground="#6c7086" FontSize="10" Margin="0,4,0,0" TextWrapping="Wrap"/>
                     </StackPanel>
                     <CheckBox x:Name="FilterGridByActiveGroupCheck"
-                              Content="Limit terminal grid to active group"
-                              ToolTip="When a group filter is selected in the strip, the multi-pane grid only shows sessions from that group. Off = the grid keeps showing every live session regardless of which group is selected."/>
+                              Content="Limit terminal grid to the active page"
+                              ToolTip="The multi-pane grid only shows sessions on the selected page. Off = the grid keeps showing every live session regardless of which page is selected."/>
                     <CheckBox x:Name="PerGroupLayoutCheck"
-                              Content="Remember layout per group"
-                              ToolTip="Switching to a group restores the grid layout (Single / 2×2 / etc.) you last used while that group was active. Off = a single global layout shared across groups."/>
+                              Content="Remember layout per page"
+                              ToolTip="Switching to a page restores the grid layout (Single / 2×2 / etc.) you last used on that page. Off = a single global layout shared across pages."/>
                     <CheckBox x:Name="ShowWorktreeClustersCheck" Content="Group worktree siblings in sidebar"
                               ToolTip="When 2+ adjacent sessions share a git repo, render them under a small '📁 repo (N)' header so the worktree cluster is visible at a glance. Off = only the shared stripe color + subtitle line indicate worktree siblings."/>
                     <CheckBox x:Name="ImportWindowsTerminalProfilesCheck"

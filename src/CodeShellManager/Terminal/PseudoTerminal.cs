@@ -145,6 +145,9 @@ public sealed class PseudoTerminal : IPseudoTerminal
     private ConPtyApi? _api;
     private IntPtr _hProcess = IntPtr.Zero;
 
+    /// <summary>Process id of the PTY's direct child (0 before <see cref="Start"/>).</summary>
+    public int ProcessId { get; private set; }
+
     // ── ConPTY implementation selection ───────────────────────────────────────
 
     /// <summary>
@@ -371,6 +374,7 @@ public sealed class PseudoTerminal : IPseudoTerminal
                 throw new InvalidOperationException($"CreateProcess failed: {Marshal.GetLastWin32Error()}");
 
             _hProcess = pi.hProcess;
+            ProcessId = pi.dwProcessId;
 
             // Inner try/finally guarantees pi.hThread is closed even if any job-object
             // P/Invoke throws — otherwise we leak the thread handle on error paths.

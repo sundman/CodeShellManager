@@ -114,6 +114,15 @@ public sealed class TerminalBridge : IDisposable
     public event Action? PaneActivated;
 
     /// <summary>
+    /// Whether xterm's input currently has keyboard focus, as reported by the page
+    /// (WPF cannot see focus inside the HwndHost). False until the page reports.
+    /// </summary>
+    public bool HasKeyboardFocus { get; private set; }
+
+    /// <summary>Raised on the UI thread when <see cref="HasKeyboardFocus"/> changes.</summary>
+    public event Action? KeyboardFocusChanged;
+
+    /// <summary>
     /// Fires when the running shell program emits OSC 9001 (CSM shell integration).
     /// Carries the parsed key=value fields it included (color, git-branch, git-dirty, title, …).
     /// </summary>
@@ -290,6 +299,44 @@ public sealed class TerminalBridge : IDisposable
         catch { }
     }
 
+    private bool _isSelected;
+
+    /// <summary>
+    /// Whether this pane is the selected session. The selected pane keeps a hollow cursor
+    /// while focus is elsewhere; every other pane draws none. Safe before navigation.
+    /// </summary>
+    public bool IsSelected
+    {
+        get => _isSelected;
+        set
+        {
+            if (_isSelected == value) return;
+            _isSelected = value;
+            if (_ready) PostSelected();
+        }
+    }
+
+    private void PostSelected()
+    {
+        string json = JsonSerializer.Serialize(new { type = "setSelected", selected = _isSelected, accent = _selectedAccentHex });
+        try { _webView.CoreWebView2?.PostWebMessageAsString(json); }
+        catch { }
+    }
+
+    private string? _selectedAccentHex;
+
+    /// <summary>Cursor colour for the selected pane (session accent, <c>#rrggbb</c>).</summary>
+    public string? SelectedAccentHex
+    {
+        get => _selectedAccentHex;
+        set
+        {
+            if (_selectedAccentHex == value) return;
+            _selectedAccentHex = value;
+            if (_ready && _isSelected) PostSelected();
+        }
+    }
+
     private readonly System.Collections.Concurrent.ConcurrentDictionary<int, TaskCompletionSource<bool>> _agentPastes = new();
     private int _agentPasteId;
 
@@ -401,6 +448,7 @@ public sealed class TerminalBridge : IDisposable
 
             // Screen watch requested before the page existed (MainWindow sets it at launch).
             if (_screenWatchRows > 0) PostScreenWatch();
+            if (_isSelected) PostSelected();
 
             // Turn on page-side timing when tracing is enabled. The host cannot see past
             // PostWebMessageAsString: if the renderer process is the thing that's starved,
@@ -666,6 +714,16 @@ public sealed class TerminalBridge : IDisposable
                 case "activate":
                     PaneActivated?.Invoke();
                     break;
+
+                // Posted from the page when xterm's textarea gains or loses focus.
+                case "termFocus":
+                {
+                    bool focused = root.TryGetProperty("focused", out var f) && f.ValueKind == JsonValueKind.True;
+                    if (focused == HasKeyboardFocus) break;
+                    HasKeyboardFocus = focused;
+                    KeyboardFocusChanged?.Invoke();
+                    break;
+                }
 
                 // Page-side timing, only sent while setDiag is on and only when a threshold
                 // is crossed — see terminal-init.js. Reports what happens after the host's

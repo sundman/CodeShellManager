@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Text;
 using System.Text.Json.Serialization;
 
@@ -41,6 +42,58 @@ public class ShellSession
     /// in the sidebar that can be "woken" later. Persisted to state.json.
     /// </summary>
     public bool IsDormant { get; set; }
+
+    /// <summary>
+    /// Pins per page: page key (group id, <c>__UNGROUPED__</c> for Other, <c>__ALL__</c>
+    /// for All) → grid pane index (0 = first pane, row-major). A pin beyond the current
+    /// layout's pane count is ignored, not cleared.
+    /// </summary>
+    public Dictionary<string, int> PagePins { get; set; } = new();
+
+    /// <summary>The pane this session is pinned to on <paramref name="pageKey"/>, if any.</summary>
+    public int? PinOn(string pageKey) => PagePins.TryGetValue(pageKey, out int slot) ? slot : null;
+
+    /// <summary>
+    /// Pages the session is shown on besides its primary <see cref="GroupId"/>. A session
+    /// with no primary page and no extra pages is on "Other".
+    /// </summary>
+    public List<string> AlsoOnPages { get; set; } = new();
+
+    /// <summary>
+    /// Whether the session is on a page: a group id, <c>__UNGROUPED__</c> (Other: on no
+    /// page at all), or null (All).
+    /// </summary>
+    public bool IsOnPage(string? pageKey)
+    {
+        if (pageKey == null) return true;
+        if (pageKey == "__UNGROUPED__") return string.IsNullOrEmpty(GroupId) && AlsoOnPages.Count == 0;
+        return GroupId == pageKey || AlsoOnPages.Contains(pageKey);
+    }
+
+    /// <summary>Every page the session is on, primary first.</summary>
+    [JsonIgnore]
+    public IEnumerable<string> Pages =>
+        (string.IsNullOrEmpty(GroupId) ? Array.Empty<string>() : new[] { GroupId }).Concat(AlsoOnPages);
+
+    /// <summary>
+    /// Pre-page builds saved one global pin as <c>GridSlot</c>; <see cref="MigrateLegacyFields"/>
+    /// makes it the All page's pin. Never written.
+    /// </summary>
+    [JsonPropertyName("GridSlot")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? LegacyGridSlot
+    {
+        get => null;
+        set => _legacyGridSlotIncoming = value;
+    }
+    private int? _legacyGridSlotIncoming;
+
+    /// <summary>
+    /// The Copilot CLI conversation (session-state id) this pane was last running, so a
+    /// restore can relaunch it with <c>--resume</c>. Captured from the running process
+    /// tree; untrusted on load — only used when it parses as a GUID.
+    /// </summary>
+    public string? CopilotSessionId { get; set; }
 
     /// <summary>
     /// Authoritative session kind. Everything that branches on session type reads this.
@@ -100,6 +153,11 @@ public class ShellSession
     {
         if (_legacyIsRemoteIncoming == true && Kind == SessionKind.Local) Kind = SessionKind.Ssh;
         _legacyIsRemoteIncoming = null;
+        // Explicit nulls from an imported file; then the pre-page single pin → All's pin.
+        PagePins ??= new();
+        AlsoOnPages ??= new();
+        if (_legacyGridSlotIncoming is int slot && !PagePins.ContainsKey("__ALL__")) PagePins["__ALL__"] = slot;
+        _legacyGridSlotIncoming = null;
     }
 
     /// <summary>True iff this session runs inside a WSL distro via wsl.exe.</summary>

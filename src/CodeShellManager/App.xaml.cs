@@ -33,9 +33,27 @@ public partial class App : System.Windows.Application
         System.Environment.GetFolderPath(System.Environment.SpecialFolder.ApplicationData),
         "CodeShellManager", "crash.log");
 
+    /// <summary>
+    /// xterm.js renders 24-bit colour, so say so: COLORTERM=truecolor for every terminal
+    /// (they inherit this process's environment), and COLORTERM added to WSLENV so it
+    /// reaches Linux too. Without it a WSL session saw only TERM=xterm-256color, and Copilot
+    /// CLI fell back to palette colours — e.g. a bright teal bar behind the latest prompt
+    /// instead of the subtle grey it draws on Windows. A value the user already set wins.
+    /// </summary>
+    private static void AdvertiseTrueColor()
+    {
+        if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable("COLORTERM")))
+            Environment.SetEnvironmentVariable("COLORTERM", "truecolor");
+        string wslenv = Environment.GetEnvironmentVariable("WSLENV") ?? "";
+        bool listed = wslenv.Split(':').Any(p => p.Split('/')[0].Equals("COLORTERM", StringComparison.OrdinalIgnoreCase));
+        if (!listed)
+            Environment.SetEnvironmentVariable("WSLENV", wslenv.Length == 0 ? "COLORTERM" : wslenv + ":COLORTERM");
+    }
+
     protected override void OnStartup(System.Windows.StartupEventArgs e)
     {
         base.OnStartup(e);
+        AdvertiseTrueColor();
 
         // Detach from any inherited parent console / std handles so ConPTY
         // children can't bleed their output back to the launching shell.

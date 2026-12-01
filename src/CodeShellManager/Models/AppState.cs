@@ -242,6 +242,11 @@ public class AppState
     public List<RecentlyClosedEntry> RecentlyClosed { get; set; } = [];
     public string LastLayout { get; set; } = "Single";
     /// <summary>
+    /// Set while a pane is maximized (<see cref="LastLayout"/> is then Single): the layout
+    /// the restore button returns to. Null otherwise.
+    /// </summary>
+    public string? LayoutBeforeMaximize { get; set; }
+    /// <summary>
     /// Per-group grid layouts when <see cref="AppSettings.PerGroupLayout"/> is on.
     /// Key = group Id, <c>GroupFilter.Ungrouped</c>, or <c>"__ALL__"</c> for the
     /// no-filter view. Value = <see cref="ViewModels.LayoutMode"/> name. Missing

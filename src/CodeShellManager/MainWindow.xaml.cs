@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -81,6 +81,9 @@ public partial class MainWindow : Window
     // Per-session sidebar action button panels — kept so SettingsButton_Click
     // can flip every row to a new SidebarActionIconsMode without rebuilding sidebar items.
     private readonly Dictionary<string, StackPanel> _sidebarActionPanels = new();
+    // Per pane: the toolbar (tinted when selected) and the ⌨ keyboard-focus chip.
+    private readonly Dictionary<string, (Border toolbar, Border kbdChip)> _paneMarkers = new();
+    private readonly Dictionary<string, WpfButton> _maximizeButtons = new();
     // Per-session rename trigger — captured from BuildSidebarItem so the context menu's
     // Rename action can invoke the same in-place editor as the double-click handler.
     private readonly Dictionary<string, Action> _sidebarRenameActions = new();
@@ -100,7 +103,6 @@ public partial class MainWindow : Window
     private SqliteConnection? _db;
     private SearchService? _searchService;
     private LayoutMode _currentLayout = LayoutMode.Single;
-    private int _layoutViewportOffset = 0;
 
     // Window state debounce
     private readonly System.Windows.Threading.DispatcherTimer _windowStateTimer;
@@ -153,6 +155,23 @@ public partial class MainWindow : Window
         {
             if (args.PropertyName == nameof(MainViewModel.ActiveSession))
             {
+                var previous = _lastActiveSession;
+                _lastActiveSession = _vm.ActiveSession;
+                // Every pane is pinned and this session has none: it can't be shown, so
+                // keep the previous selection and say why (instead of evicting a pin).
+                if (!_restoreInProgress && _vm.ActiveSession is { } blocked && IsBlockedByPins(blocked))
+                {
+                    Dispatcher.BeginInvoke(() =>
+                    {
+                        if (previous != null && _vm.Sessions.Contains(previous)) _vm.ActiveSession = previous;
+                        MessageBox.Show(this,
+                            $"All {SlotCountFor(_currentLayout)} panes have a pinned session, so \"{blocked.DisplayName}\" can't be shown.\n\n" +
+                            "Unpin a pane (📌 on its toolbar), switch to a larger layout, or maximize (F11).",
+                            "All panes are pinned", MessageBoxButton.OK, MessageBoxImage.Information);
+                        previous?.Bridge?.FocusTerminal();
+                    });
+                    return;
+                }
                 // Not while restoring: RegisterSession activates each restored session in
                 // turn, which would overwrite the saved "last used" order with sidebar order
                 // and leave the Recent menu (Ctrl+Shift+E) useless after every restart.
@@ -166,13 +185,21 @@ public partial class MainWindow : Window
                 // Sync local layout field (used by RefreshTerminalLayout) with VM-driven changes
                 // — fires both for state-restore at startup and any future programmatic changes.
                 _currentLayout = _vm.Layout;
-                _layoutViewportOffset = 0;
                 RefreshTerminalLayout();
+                UpdateMaximizeButtons();
+                RebuildPageBar();
+            }
+            else if (args.PropertyName == nameof(MainViewModel.IsMaximized))
+            {
+                UpdateMaximizeButtons();
             }
             else if (args.PropertyName == nameof(MainViewModel.ActiveGroupId))
             {
                 RebuildSidebarOrder();
                 UpdateGroupStripActiveState();
+                RebuildPageBar();
+                // Pins are per page: refresh 📌 even when the grid itself didn't change.
+                UpdateGridIcons();
             }
         };
 
@@ -190,6 +217,7 @@ public partial class MainWindow : Window
         {
             RebuildSidebarOrder();
             UpdateGroupTabIndicators();
+            RebuildPageBar();
         });
         _vm.Sessions.CollectionChanged += (_, e) =>
         {
@@ -201,6 +229,7 @@ public partial class MainWindow : Window
                 RecomputeWorktreeSiblings();
                 RecomputeSharedCheckouts();
                 UpdateGroupTabIndicators();
+                RebuildPageBar();
             }
         };
 
@@ -225,6 +254,7 @@ public partial class MainWindow : Window
         SetupSidebarDrop();
         SetupGroupStripDrop();
         AttachSidebarQuickMenus();
+        StartCopilotCaptureTimer();
     }
 
     private void OnWindowBoundsChanged()
@@ -1575,6 +1605,8 @@ public partial class MainWindow : Window
         var bridge = new TerminalBridge(webView);
         vm.Bridge = bridge;
         bridge.AcceleratorKeyPressed += OnBridgeAcceleratorKey;
+        // Glow the ring only while this terminal really has keyboard focus.
+        bridge.KeyboardFocusChanged += UpdateActiveTerminalHighlight;
         // Diagnostics — bridge logs per-keystroke / per-output-chunk timing when
         // AppSettings.DebugTerminalTrace is on. Shares the live settings ref so
         // toggling in the Settings dialog takes effect on existing sessions.
@@ -1729,7 +1761,18 @@ public partial class MainWindow : Window
             // profile as the launching process's cwd so CreateProcess never sees a UNC
             // path it might reject.
             effectiveCommand = "wsl.exe";
-            effectiveArgs = session.BuildWslArgs();
+            // Copilot inside WSL: resume like a local pane, with the id spliced into the
+            // command the login shell runs. Only a GUID ever gets there.
+            string? wslInner = null;
+            if (restoring && CopilotSessionService.IsCopilotCommand(session.Command)
+                && await ChooseCopilotResumeAsync(session, session.Args) is { } wslResumeId)
+            {
+                wslInner = string.IsNullOrWhiteSpace(session.Args)
+                    ? $"{session.Command} --resume={wslResumeId}"
+                    : $"{session.Command} --resume={wslResumeId} {session.Args}";
+                if (vm.OutputIndexer != null) vm.OutputIndexer.SkipUntil = DateTime.UtcNow.AddSeconds(20);
+            }
+            effectiveArgs = session.BuildWslArgs(wslInner);
             workDir = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         }
         else
@@ -1757,6 +1800,15 @@ public partial class MainWindow : Window
                 {
                     Log($"Auto-resume: no prior session found for '{session.WorkingFolder}', starting fresh");
                 }
+            }
+
+            // Copilot CLI: resume the exact conversation this pane was running (recorded by
+            // CaptureCopilotSessionsAsync), else the newest free one in its folder.
+            if (restoring && CopilotSessionService.IsCopilotCommand(session.Command)
+                && await ChooseCopilotResumeAsync(session, effectiveArgs) is { } copilotId)
+            {
+                string resumeFlag = $"--resume={copilotId}";
+                effectiveArgs = string.IsNullOrEmpty(effectiveArgs) ? resumeFlag : $"{resumeFlag} {effectiveArgs}";
             }
 
             if (vm.OutputIndexer != null &&
@@ -2011,7 +2063,16 @@ public partial class MainWindow : Window
             FontSize = 9,
             FontWeight = FontWeights.SemiBold
         };
-        textPanel.Children.Add(sidebarClaudeBadge);
+        // Grid-position glyph, top-right of the card (placed on `inner` below).
+        var gridIcon = new Border
+        {
+            Margin = new Thickness(0, 5, 6, 0),
+            HorizontalAlignment = HorizontalAlignment.Right,
+            VerticalAlignment = VerticalAlignment.Top,
+            Visibility = Visibility.Collapsed
+        };
+        _gridIcons[vm.Id] = gridIcon;
+        UpdateGridIcon(vm.Id);
 
         // Alert badge
         var alertBadge = new Border
@@ -2121,7 +2182,7 @@ public partial class MainWindow : Window
             VerticalAlignment = VerticalAlignment.Center
         };
 
-        var spawnBtn = MakeMiniButton("➕", "New session here (inherits group + profile)",
+        var spawnBtn = MakeMiniButton("➕", "New session here (inherits page + profile)",
                             () => OpenNewSessionDialogFromParent(vm));
         var sleepBtn = MakeMiniButton("💤", "Sleep session (keep it but stop the terminal)", () => SleepSession(vm));
         var closeBtn = MakeMiniButton("✕", "Close session", () => RequestCloseSession(vm));
@@ -2140,6 +2201,8 @@ public partial class MainWindow : Window
         inner.Children.Add(textPanel);
         inner.Children.Add(statusDot);
         inner.Children.Add(btnPanel);
+        Grid.SetColumn(gridIcon, 1);
+        inner.Children.Add(gridIcon);
 
         container.Child = inner;
 
@@ -2198,6 +2261,9 @@ public partial class MainWindow : Window
             _selectionAnchorId = vm.Id;
             _vm.FocusSessionCommand.Execute(vm);
             UpdateSidebarActiveState();
+            // Double-click a row: maximize it (or back), like double-clicking its toolbar.
+            // The name's own double-click (rename) marks the event handled first.
+            if (me.ClickCount == 2 && ReferenceEquals(_vm.ActiveSession, vm)) ToggleMaximize(vm);
         };
 
         // Right-click context menu — supports multi-target actions when 2+ sessions are selected.
@@ -2438,6 +2504,11 @@ public partial class MainWindow : Window
 
         foreach (var (id, ui) in _sessionUi)
         {
+            var outerRing = ui.terminalWrapper;
+            var glowRing = outerRing.Child as Border;
+            var focusRing = glowRing?.Child as Border;
+            if (glowRing == null || focusRing == null) continue;
+
             if (id == activeId)
             {
                 // Look up the live AccentColor from the VM rather than the Tag stashed
@@ -2445,17 +2516,172 @@ public partial class MainWindow : Window
                 // and AccentColor changes when it lands. A cached Tag goes stale and
                 // would no longer match the sidebar ring.
                 var vm = _vm.Sessions.FirstOrDefault(s => s.Id == id);
-                string accentHex = vm?.AccentColor ?? (ui.terminalWrapper.Tag as string ?? "#89b4fa");
+                string accentHex = vm?.AccentColor ?? (outerRing.Tag as string ?? "#89b4fa");
                 Color accent;
                 try { accent = (Color)ColorConverter.ConvertFromString(accentHex); }
                 catch { accent = Color.FromRgb(0x89, 0xb4, 0xfa); }
-                SetBorderColor(ui.terminalWrapper, accent);
+
+                // Keys go here: solid ring with a soft glow. Selected but focus is
+                // elsewhere (search box, notes, another app): a faint ring only.
+                bool focused = vm?.Bridge?.HasKeyboardFocus == true;
+                if (focused)
+                {
+                    SetBorderColor(outerRing, WithAlpha(accent, 0x38));
+                    SetBorderColor(glowRing, WithAlpha(accent, 0x80));
+                    SetBorderColor(focusRing, accent);
+                }
+                else
+                {
+                    SetBorderColor(outerRing, Colors.Transparent);
+                    SetBorderColor(glowRing, Colors.Transparent);
+                    SetBorderColor(focusRing, WithAlpha(accent, 0x55));
+                }
+                SetPaneMarkers(id, accent, selected: true, focused);
             }
             else
             {
-                SetBorderColor(ui.terminalWrapper, Colors.Transparent);
+                SetBorderColor(outerRing, Colors.Transparent);
+                SetBorderColor(glowRing, Colors.Transparent);
+                SetBorderColor(focusRing, Colors.Transparent);
+                SetPaneMarkers(id, default, selected: false, focused: false);
             }
         }
+    }
+
+    private static readonly Color PaneToolbarColor = Color.FromRgb(24, 24, 37);
+
+    /// <summary>
+    /// The selected pane's toolbar is tinted with its accent, it keeps a hollow cursor
+    /// while focus is elsewhere (<see cref="Terminal.TerminalBridge.IsSelected"/>), and the
+    /// ⌨ chip shows while its terminal really has keyboard focus.
+    /// </summary>
+    private void SetPaneMarkers(string id, Color accent, bool selected, bool focused)
+    {
+        var vm = _vm.Sessions.FirstOrDefault(s => s.Id == id);
+        if (vm?.Bridge != null)
+        {
+            if (selected) vm.Bridge.SelectedAccentHex = $"#{accent.R:x2}{accent.G:x2}{accent.B:x2}";
+            vm.Bridge.IsSelected = selected;
+        }
+        if (!_paneMarkers.TryGetValue(id, out var m)) return;
+
+        SetBackgroundColor(m.toolbar, selected ? Blend(PaneToolbarColor, accent, focused ? 0.28 : 0.14) : PaneToolbarColor);
+        m.kbdChip.Visibility = focused ? Visibility.Visible : Visibility.Collapsed;
+        if (focused) SetBackgroundColor(m.kbdChip, accent);
+    }
+
+    private static Color Blend(Color baseColor, Color over, double amount) => Color.FromRgb(
+        (byte)(baseColor.R + (over.R - baseColor.R) * amount),
+        (byte)(baseColor.G + (over.G - baseColor.G) * amount),
+        (byte)(baseColor.B + (over.B - baseColor.B) * amount));
+
+    private static void SetBackgroundColor(Border border, Color color)
+    {
+        if (border.Background is SolidColorBrush current && current.Color == color) return;
+        var brush = new SolidColorBrush(color);
+        brush.Freeze();
+        border.Background = brush;
+    }
+
+    private static Color WithAlpha(Color c, byte a) => Color.FromArgb(a, c.R, c.G, c.B);
+
+    // ── Grid-position glyph on sidebar rows ──────────────────────────────────
+    // When there are more sessions than panes, each visible session's sidebar row shows
+    // a tiny map of the grid with its own cell lit in its accent, so you can tell which
+    // pane is which and which sessions are off-screen.
+    private readonly Dictionary<string, Border> _gridIcons = new();
+    private readonly Dictionary<string, (int row, int col)> _gridPositions = new();
+    private readonly Dictionary<string, int> _gridSlotIndex = new();
+    private readonly Dictionary<string, WpfButton> _pinButtons = new();
+
+    private void UpdateGridIcons()
+    {
+        foreach (var id in _gridIcons.Keys) UpdateGridIcon(id);
+        foreach (var id in _pinButtons.Keys) UpdatePinButton(id);
+    }
+
+    /// <summary>
+    /// Pin the session to the pane it is in now on the current page, or unpin it there.
+    /// Pins are per page: the same session can sit in different panes on different pages.
+    /// </summary>
+    private void TogglePin(SessionViewModel vm)
+    {
+        var s = vm.Session;
+        string page = _vm.CurrentPageKey;
+        if (s.PinOn(page) != null) s.PagePins.Remove(page);
+        else if (_gridSlotIndex.TryGetValue(vm.Id, out int slot))
+        {
+            // One pin per pane per page: the previous holder becomes free to move.
+            foreach (var other in _vm.Sessions.Where(o => o.Session.PinOn(page) == slot)) other.Session.PagePins.Remove(page);
+            s.PagePins[page] = slot;
+        }
+        else return;
+        UpdateGridIcons();
+        _ = _vm.SaveStateAsync();
+    }
+
+    private void UpdatePinButton(string id)
+    {
+        if (!_pinButtons.TryGetValue(id, out var btn)) return;
+        var vm = _vm.Sessions.FirstOrDefault(s => s.Id == id);
+        int? pin = vm?.Session.PinOn(_vm.CurrentPageKey);
+        bool pinned = pin != null;
+        btn.Opacity = pinned ? 1.0 : 0.45;
+        btn.ToolTip = pinned
+            ? $"Pinned to pane {pin + 1} on this page — click to unpin"
+            : "Pin to this pane on this page, so it stays here when other sessions are shown";
+        // Pinning only means something with more than one pane.
+        btn.Visibility = _currentLayout != LayoutMode.Single || pinned ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void UpdateGridIcon(string id)
+    {
+        if (!_gridIcons.TryGetValue(id, out var icon)) return;
+        var vm = _vm.Sessions.FirstOrDefault(s => s.Id == id);
+        if (vm == null) { icon.Visibility = Visibility.Collapsed; icon.Child = null; return; }
+        bool shown = _gridPositions.TryGetValue(id, out var pos);
+
+        int rows = Math.Max(1, TerminalGrid.RowDefinitions.Count);
+        int cols = Math.Max(1, TerminalGrid.ColumnDefinitions.Count);
+        Color accent;
+        try { accent = (Color)ColorConverter.ConvertFromString(vm.AccentColor); }
+        catch { accent = Color.FromRgb(0x89, 0xb4, 0xfa); }
+        var lit = new SolidColorBrush(accent);
+        var off = new SolidColorBrush(Color.FromRgb(0x45, 0x47, 0x5a));
+
+        // Cells shrink for wide grids so 6×3 still fits.
+        double cw = cols >= 6 ? 6 : cols >= 3 ? 8 : 10;
+        double ch = rows >= 3 ? 5 : 7;
+        var grid = new Grid { VerticalAlignment = VerticalAlignment.Center };
+        for (int c = 0; c < cols; c++) grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(cw + 1) });
+        for (int r = 0; r < rows; r++) grid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(ch + 1) });
+        for (int r = 0; r < rows; r++)
+            for (int c = 0; c < cols; c++)
+            {
+                var cell = new Border
+                {
+                    Width = cw, Height = ch,
+                    CornerRadius = new CornerRadius(1),
+                    Background = shown && r == pos.row && c == pos.col ? lit : off,
+                    HorizontalAlignment = HorizontalAlignment.Left,
+                    VerticalAlignment = VerticalAlignment.Top
+                };
+                Grid.SetRow(cell, r);
+                Grid.SetColumn(cell, c);
+                grid.Children.Add(cell);
+            }
+
+        var panel = new StackPanel { Orientation = Orientation.Horizontal };
+        bool pinned = vm.Session.PinOn(_vm.CurrentPageKey) != null;
+        if (pinned)
+            panel.Children.Add(new TextBlock { Text = "📌", FontSize = 10, Margin = new Thickness(0, 0, 3, 0), VerticalAlignment = VerticalAlignment.Center });
+        panel.Children.Add(grid);
+        icon.Child = panel;
+        icon.Opacity = shown ? 1.0 : 0.6;
+        icon.ToolTip = !shown ? "Not on screen — click the row to show it"
+            : rows == 1 && cols == 1 ? "Shown in the terminal area"
+            : $"Shown in row {pos.row + 1}, column {pos.col + 1}" + (pinned ? " (pinned)" : "");
+        icon.Visibility = Visibility.Visible;
     }
 
     /// <summary>
@@ -2665,7 +2891,7 @@ public partial class MainWindow : Window
         newSession.Click += (_, _) => OpenNewSessionDialog();
         menu.Items.Add(newSession);
 
-        var newGroup = new System.Windows.Controls.MenuItem { Header = "＋ New group…" };
+        var newGroup = new System.Windows.Controls.MenuItem { Header = "＋ New page…" };
         newGroup.Click += (_, _) => PromptCreateGroup();
         menu.Items.Add(newGroup);
 
@@ -2676,7 +2902,7 @@ public partial class MainWindow : Window
 
         // Lived on the toolbar as a large "⊕ RC All" button next to "＋ New Session", where it
         // was easy to hit by mistake for something rarely wanted. Mirrors the per-group
-        // "Remote control all in group" entry.
+        // "Remote control all on page" entry.
         var remoteControlAll = new System.Windows.Controls.MenuItem { Header = "Remote control all" };
         remoteControlAll.Click += (_, _) =>
         {
@@ -2730,10 +2956,10 @@ public partial class MainWindow : Window
         menu.Items.Add(new System.Windows.Controls.Separator());
 
         // Group display submenu — None / FilterStrip / InlineHeaders.
-        var groupDisplay = new System.Windows.Controls.MenuItem { Header = "Group display" };
+        var groupDisplay = new System.Windows.Controls.MenuItem { Header = "Page display" };
         var modeNone   = new System.Windows.Controls.MenuItem { Header = "None (flat list)",       IsCheckable = true };
         var modeStrip  = new System.Windows.Controls.MenuItem { Header = "Vertical filter strip",   IsCheckable = true };
-        var modeInline = new System.Windows.Controls.MenuItem { Header = "Inline group headers",    IsCheckable = true };
+        var modeInline = new System.Windows.Controls.MenuItem { Header = "Inline page headers",    IsCheckable = true };
         modeNone.Click   += (_, _) => SetGroupDisplayMode(Models.GroupDisplayMode.None);
         modeStrip.Click  += (_, _) => SetGroupDisplayMode(Models.GroupDisplayMode.FilterStrip);
         modeInline.Click += (_, _) => SetGroupDisplayMode(Models.GroupDisplayMode.InlineHeaders);
@@ -2743,11 +2969,11 @@ public partial class MainWindow : Window
         menu.Items.Add(groupDisplay);
 
         // Expand / collapse all group sections — only meaningful in InlineHeaders mode.
-        var expandAll = new System.Windows.Controls.MenuItem { Header = "Expand all groups" };
+        var expandAll = new System.Windows.Controls.MenuItem { Header = "Expand all pages" };
         expandAll.Click += (_, _) => SetAllGroupsExpanded(true);
         menu.Items.Add(expandAll);
 
-        var collapseAll = new System.Windows.Controls.MenuItem { Header = "Collapse all groups" };
+        var collapseAll = new System.Windows.Controls.MenuItem { Header = "Collapse all pages" };
         collapseAll.Click += (_, _) => SetAllGroupsExpanded(false);
         menu.Items.Add(collapseAll);
 
@@ -2864,6 +3090,7 @@ public partial class MainWindow : Window
             && _sessionManager.Groups.Count > 0;
         GroupStripBorder.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
         GroupStripCol.Width = new GridLength(show ? 44 : 0);
+        RebuildPageBar();
     }
 
     private void RebuildGroupStrip()
@@ -2873,7 +3100,7 @@ public partial class MainWindow : Window
         if (_sessionManager.Groups.Count == 0) return;
 
         GroupStripPanel.Children.Add(BuildGroupTab(null, "All", "▦"));
-        GroupStripPanel.Children.Add(BuildGroupTab(GroupFilter.Ungrouped, "Ungrouped", "□"));
+        GroupStripPanel.Children.Add(BuildGroupTab(GroupFilter.Ungrouped, "Other", "□"));
         GroupStripPanel.Children.Add(new Border
         {
             Height = 1,
@@ -2904,13 +3131,9 @@ public partial class MainWindow : Window
 
         foreach (var (key, (badge, text)) in _groupTabIndicators)
         {
-            IEnumerable<SessionViewModel> set = key switch
-            {
-                "__ALL__" => _vm.Sessions,
-                _ when key == GroupFilter.Ungrouped =>
-                    _vm.Sessions.Where(s => string.IsNullOrEmpty(s.GroupId)),
-                _ => _vm.Sessions.Where(s => s.GroupId == key)
-            };
+            IEnumerable<SessionViewModel> set = key == "__ALL__"
+                ? _vm.Sessions
+                : _vm.Sessions.Where(s => s.Session.IsOnPage(key));
 
             int alerts = 0;
             bool anyApproval = false, anyInput = false;
@@ -3052,15 +3275,15 @@ public partial class MainWindow : Window
             menu.Items.Add(moveDown);
             AddGroupBulkActionItems(menu, groupId, fullName);
 
-            var rename = new System.Windows.Controls.MenuItem { Header = "Rename group…" };
+            var rename = new System.Windows.Controls.MenuItem { Header = "Rename page…" };
             rename.Click += (_, _) => PromptRenameGroup(groupId, fullName);
             menu.Items.Add(rename);
-            var delete = new System.Windows.Controls.MenuItem { Header = "Delete group" };
+            var delete = new System.Windows.Controls.MenuItem { Header = "Delete page" };
             delete.Click += (_, _) =>
             {
                 var r = MessageBox.Show(
-                    $"Delete group '{fullName}'? Sessions in this group will revert to Ungrouped.",
-                    "Delete group", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No);
+                    $"Delete page '{fullName}'? Its sessions stay open and move to Other.",
+                    "Delete page", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No);
                 if (r == MessageBoxResult.Yes) _vm.RemoveGroup(groupId);
             };
             menu.Items.Add(delete);
@@ -3162,7 +3385,7 @@ public partial class MainWindow : Window
     /// </summary>
     private Border BuildInlineGroupHeader(Models.SessionGroup? group, int count, bool expanded)
     {
-        string label = group?.Name ?? "Ungrouped";
+        string label = group?.Name ?? "Other";
         string headerTagId = group?.Id ?? GroupFilter.Ungrouped;
 
         var border = new Border
@@ -3175,8 +3398,8 @@ public partial class MainWindow : Window
             Cursor = System.Windows.Input.Cursors.Hand,
             Tag = "groupheader:" + headerTagId,
             ToolTip = group == null
-                ? "Sessions not assigned to a group"
-                : $"Group: {group.Name}"
+                ? "Sessions not on a page"
+                : $"Page: {group.Name}"
         };
 
         var grid = new Grid();
@@ -3278,15 +3501,15 @@ public partial class MainWindow : Window
             };
             menu.Items.Add(moveDown);
             AddGroupBulkActionItems(menu, group.Id, group.Name);
-            var rename = new System.Windows.Controls.MenuItem { Header = "Rename group…" };
+            var rename = new System.Windows.Controls.MenuItem { Header = "Rename page…" };
             rename.Click += (_, _) => PromptRenameGroup(group.Id, group.Name);
             menu.Items.Add(rename);
-            var delete = new System.Windows.Controls.MenuItem { Header = "Delete group" };
+            var delete = new System.Windows.Controls.MenuItem { Header = "Delete page" };
             delete.Click += (_, _) =>
             {
                 var r = MessageBox.Show(
-                    $"Delete group '{group.Name}'? Sessions in this group will revert to Ungrouped.",
-                    "Delete group", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No);
+                    $"Delete page '{group.Name}'? Its sessions stay open and move to Other.",
+                    "Delete page", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No);
                 if (r == MessageBoxResult.Yes) _vm.RemoveGroup(group.Id);
             };
             menu.Items.Add(delete);
@@ -3366,10 +3589,10 @@ public partial class MainWindow : Window
     {
         menu.Items.Add(new System.Windows.Controls.Separator());
 
-        var remoteControl = new System.Windows.Controls.MenuItem { Header = "Remote control all in group" };
+        var remoteControl = new System.Windows.Controls.MenuItem { Header = "Remote control all on page" };
         remoteControl.Click += (_, _) =>
         {
-            foreach (var vm in _vm.Sessions.Where(v => v.Session.GroupId == groupId).ToList())
+            foreach (var vm in _vm.Sessions.Where(v => v.Session.IsOnPage(groupId)).ToList())
             {
                 vm.Bridge?.SendToTerminal("/remote-control\r");
                 vm.AlertDetector?.NotifyUserInteracted();
@@ -3380,17 +3603,17 @@ public partial class MainWindow : Window
         var restartAll = new System.Windows.Controls.MenuItem { Header = "Restart all…" };
         restartAll.Click += async (_, _) =>
         {
-            var ids = _vm.Sessions.Where(v => v.Session.GroupId == groupId)
+            var ids = _vm.Sessions.Where(v => v.Session.IsOnPage(groupId))
                                   .Select(v => v.Id).ToList();
             await RestartSessionsAsync(ids,
-                $"Restart {ids.Count} session(s) in group '{groupName}'?");
+                $"Restart {ids.Count} session(s) on page '{groupName}'?");
         };
         menu.Items.Add(restartAll);
 
         var sleepAll = new System.Windows.Controls.MenuItem { Header = "Sleep all" };
         sleepAll.Click += (_, _) =>
         {
-            foreach (var vm in _vm.Sessions.Where(v => v.Session.GroupId == groupId).ToList())
+            foreach (var vm in _vm.Sessions.Where(v => v.Session.IsOnPage(groupId)).ToList())
                 SleepSession(vm);
         };
         menu.Items.Add(sleepAll);
@@ -3399,7 +3622,7 @@ public partial class MainWindow : Window
         wakeAll.Click += async (_, _) =>
         {
             var dormant = _sessionManager.Sessions
-                .Where(s => s.GroupId == groupId && s.IsDormant)
+                .Where(s => s.IsOnPage(groupId) && s.IsDormant)
                 .ToList();
             foreach (var session in dormant)
                 await WakeSessionAsync(session);
@@ -3409,9 +3632,9 @@ public partial class MainWindow : Window
         var closeAll = new System.Windows.Controls.MenuItem { Header = "Close all…" };
         closeAll.Click += (_, _) =>
         {
-            var targets = _vm.Sessions.Where(v => v.Session.GroupId == groupId).ToList();
+            var targets = _vm.Sessions.Where(v => v.Session.IsOnPage(groupId)).ToList();
             RequestCloseSessions(targets, () => MessageBox.Show(
-                $"Close {targets.Count} session(s) in group '{groupName}'? They will be removed permanently.",
+                $"Close {targets.Count} session(s) on page '{groupName}'? They will be removed permanently.",
                 "Close all", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No)
                 == MessageBoxResult.Yes);
         };
@@ -3421,8 +3644,8 @@ public partial class MainWindow : Window
 
         menu.Opened += (_, _) =>
         {
-            int liveCount = _vm.Sessions.Count(v => v.Session.GroupId == groupId);
-            int dormantCount = _sessionManager.Sessions.Count(s => s.GroupId == groupId && s.IsDormant);
+            int liveCount = _vm.Sessions.Count(v => v.Session.IsOnPage(groupId));
+            int dormantCount = _sessionManager.Sessions.Count(s => s.IsOnPage(groupId) && s.IsDormant);
             remoteControl.IsEnabled = liveCount > 0;
             restartAll.IsEnabled = liveCount > 0;
             sleepAll.IsEnabled = liveCount > 0;
@@ -3472,14 +3695,14 @@ public partial class MainWindow : Window
 
     private void PromptCreateGroup()
     {
-        string? name = InputBoxDialog.Prompt(this, "New group", "Group name:", "");
+        string? name = InputBoxDialog.Prompt(this, "New page", "Page name:", "");
         if (string.IsNullOrWhiteSpace(name)) return;
         _vm.CreateGroup(name.Trim());
     }
 
     private void PromptRenameGroup(string groupId, string currentName)
     {
-        string? name = InputBoxDialog.Prompt(this, "Rename group", "Group name:", currentName);
+        string? name = InputBoxDialog.Prompt(this, "Rename page", "Page name:", currentName);
         if (string.IsNullOrWhiteSpace(name) || name.Trim() == currentName) return;
         _vm.RenameGroup(groupId, name.Trim());
     }
@@ -3737,8 +3960,32 @@ public partial class MainWindow : Window
             menu.Items.Add(new System.Windows.Controls.Separator());
         }
 
-        // Add to group submenu — always available
-        var addTo = new System.Windows.Controls.MenuItem { Header = $"Add to group{countSuffix}" };
+        // Show on pages — checkable, a session can be on several pages at once.
+        if (_sessionManager.Groups.Count > 0)
+        {
+            var showOn = new System.Windows.Controls.MenuItem { Header = $"Show on pages{countSuffix}" };
+            var targetSessions = targetIds
+                .Select(id => _sessionManager.Sessions.FirstOrDefault(s => s.Id == id))
+                .Where(s => s != null).Select(s => s!).ToList();
+            foreach (var g in _sessionManager.Groups.OrderBy(g => g.SortOrder))
+            {
+                var gid = g.Id;
+                bool allOn = targetSessions.Count > 0 && targetSessions.All(s => s.IsOnPage(gid));
+                var item = new System.Windows.Controls.MenuItem
+                {
+                    Header = g.Name,
+                    IsCheckable = true,
+                    IsChecked = allOn,
+                    StaysOpenOnClick = true
+                };
+                item.Click += (_, _) => _vm.SetSessionsOnPage(targetIds, gid, item.IsChecked);
+                showOn.Items.Add(item);
+            }
+            menu.Items.Add(showOn);
+        }
+
+        // Move to page submenu — always available
+        var addTo = new System.Windows.Controls.MenuItem { Header = $"Move to page{countSuffix}" };
         foreach (var g in _sessionManager.Groups.OrderBy(g => g.SortOrder))
         {
             var gid = g.Id; // capture
@@ -3748,10 +3995,10 @@ public partial class MainWindow : Window
         }
         if (_sessionManager.Groups.Count > 0)
             addTo.Items.Add(new System.Windows.Controls.Separator());
-        var newGroup = new System.Windows.Controls.MenuItem { Header = "New group…" };
+        var newGroup = new System.Windows.Controls.MenuItem { Header = "New page…" };
         newGroup.Click += (_, _) =>
         {
-            string? name = InputBoxDialog.Prompt(this, "New group", "Group name:", "");
+            string? name = InputBoxDialog.Prompt(this, "New page", "Page name:", "");
             if (string.IsNullOrWhiteSpace(name)) return;
             var g = _vm.CreateGroup(name.Trim());
             _vm.AssignSessionsToGroup(targetIds, g.Id);
@@ -3759,7 +4006,7 @@ public partial class MainWindow : Window
         addTo.Items.Add(newGroup);
         menu.Items.Add(addTo);
 
-        var removeFrom = new System.Windows.Controls.MenuItem { Header = $"Remove from group{countSuffix}" };
+        var removeFrom = new System.Windows.Controls.MenuItem { Header = $"Remove from page{countSuffix}" };
         removeFrom.Click += (_, _) => _vm.AssignSessionsToGroup(targetIds, null);
         menu.Items.Add(removeFrom);
 
@@ -4133,13 +4380,7 @@ public partial class MainWindow : Window
             return null;
         }
 
-        bool MatchesActiveGroupForSession(ShellSession s)
-        {
-            var activeGroupId = _vm.ActiveGroupId;
-            if (activeGroupId == null) return true;
-            if (activeGroupId == GroupFilter.Ungrouped) return string.IsNullOrEmpty(s.GroupId);
-            return s.GroupId == activeGroupId;
-        }
+        bool MatchesActiveGroupForSession(ShellSession s) => s.IsOnPage(_vm.ActiveGroupId);
 
         // Dormant rows matching a predicate, in SessionManager order — so sleeping rows
         // follow the same drag-reorder as live ones instead of _dormantSidebarItems'
@@ -4358,10 +4599,41 @@ public partial class MainWindow : Window
 
     private void SetLayout(LayoutMode mode)
     {
+        // Choosing a layout explicitly ends a maximize, even when it is Single itself.
+        _vm.LayoutBeforeMaximize = null;
         _currentLayout = mode;
         _vm.Layout = mode;
-        _layoutViewportOffset = 0;
         RefreshTerminalLayout();
+    }
+
+    /// <summary>
+    /// Maximize <paramref name="vm"/>'s pane (Single layout, remembering the current one),
+    /// or return to the remembered layout. F11, the pane's 🗖 button, or double-clicking
+    /// its toolbar.
+    /// </summary>
+    private void ToggleMaximize(SessionViewModel? vm)
+    {
+        if (vm == null) return;
+        if (!_vm.IsMaximized && _vm.Layout == LayoutMode.Single) return;
+        if (!ReferenceEquals(_vm.ActiveSession, vm)) _vm.ActiveSession = vm;
+        _vm.ToggleMaximize();   // Layout PropertyChanged re-lays out the grid
+        vm.Bridge?.FocusTerminal();
+    }
+
+    private void UpdateMaximizeButton(WpfButton btn)
+    {
+        bool max = _vm.IsMaximized;
+        btn.Content = max ? "🗗" : "🗖";
+        btn.ToolTip = max
+            ? $"Restore the {_vm.LayoutBeforeMaximize} layout (F11, or double-click the toolbar)"
+            : "Maximize this pane (F11, or double-click the toolbar)";
+        // Nothing to maximize from in Single layout.
+        btn.Visibility = max || _vm.Layout != LayoutMode.Single ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void UpdateMaximizeButtons()
+    {
+        foreach (var btn in _maximizeButtons.Values) UpdateMaximizeButton(btn);
     }
 
     /// <summary>
@@ -4433,7 +4705,7 @@ public partial class MainWindow : Window
                 // out of view — which is exactly what the real render would do, so the
                 // signature reflects the post-scroll state either way.
                 var view = GetViewportSessions(probeList, SlotCountFor(_currentLayout));
-                signature = $"{_sessionUiVersion}|{_currentLayout}|{string.Join(",", view.Select(s => s.Id))}";
+                signature = $"{_sessionUiVersion}|{_currentLayout}|{string.Join(",", view.Select(s => s?.Id))}";
             }
 
             // TerminalGrid.Children.Count guards the first call and any external teardown.
@@ -4444,7 +4716,15 @@ public partial class MainWindow : Window
         TerminalGrid.Children.Clear();
         TerminalGrid.RowDefinitions.Clear();
         TerminalGrid.ColumnDefinitions.Clear();
+        _gridPositions.Clear();
+        _gridSlotIndex.Clear();
+        try { RenderTerminalLayout(); }
+        finally { UpdateGridIcons(); }
+    }
 
+    /// <summary>The body of <see cref="RefreshTerminalLayout"/> after the grid is cleared.</summary>
+    private void RenderTerminalLayout()
+    {
         // When FilterGridByActiveGroup is on, restrict the panes to the effective group:
         //   FilterStrip mode → the explicitly selected tab (ActiveGroupId)
         //   InlineHeaders mode → the ActiveSession's group (no tab strip exists, so the
@@ -4565,6 +4845,8 @@ public partial class MainWindow : Window
                     : sessions.FirstOrDefault();
                 if (target != null && _sessionUi.TryGetValue(target.Id, out var ui))
                 {
+                    _gridPositions[target.Id] = (0, 0);
+                    _gridSlotIndex[target.Id] = 0;
                     TerminalGrid.Children.Add(ui.terminalWrapper);
                     target.Bridge?.FitTerminal();
                 }
@@ -4574,41 +4856,180 @@ public partial class MainWindow : Window
     }
 
     /// <summary>
-    /// Returns a sublist of sessions sized to <paramref name="slotCount"/>, sliding the viewport
-    /// so the active session is always visible. The viewport offset is persisted across calls
-    /// and only moves minimally to bring the active session into view.
+    /// Which session sits in each pane of a <paramref name="slotCount"/>-pane grid (null =
+    /// empty). Assignments are sticky: a session keeps its pane until it leaves the visible
+    /// set. A session pinned on the current page (<see cref="ShellSession.PagePins"/>) always takes its pane.
+    /// When the active session has no pane, it takes an empty one, else the unpinned pane
+    /// used least recently — so clicking a 5th session in a 2×2 replaces one pane instead
+    /// of shifting every pane along (the old sliding viewport did that).
     /// </summary>
-    private List<SessionViewModel> GetViewportSessions(List<SessionViewModel> sessions, int slotCount)
+    private List<SessionViewModel?> GetViewportSessions(List<SessionViewModel> sessions, int slotCount)
     {
-        if (sessions.Count <= slotCount)
+        var byId = sessions.ToDictionary(s => s.Id);
+        while (_slotIds.Count < slotCount) _slotIds.Add(null);
+        if (_slotIds.Count > slotCount) _slotIds.RemoveRange(slotCount, _slotIds.Count - slotCount);
+        for (int i = 0; i < slotCount; i++)
+            if (_slotIds[i] != null && !byId.ContainsKey(_slotIds[i]!)) _slotIds[i] = null;
+
+        // Pinned sessions (on this page) first; the first pin on a slot wins.
+        string page = _vm.CurrentPageKey;
+        var pinnedSlots = new HashSet<int>();
+        foreach (var s in sessions)
         {
-            _layoutViewportOffset = 0;
-            return sessions;
+            if (s.Session.PinOn(page) is not int slot || slot < 0 || slot >= slotCount) continue;
+            if (!pinnedSlots.Add(slot)) continue;
+            int cur = _slotIds.IndexOf(s.Id);
+            if (cur >= 0 && cur != slot) _slotIds[cur] = null;
+            _slotIds[slot] = s.Id;
         }
 
-        if (_vm.ActiveSession != null)
+        // The active session must be on screen — but never by evicting a pinned pane.
+        var active = _vm.ActiveSession;
+        if (active != null && byId.ContainsKey(active.Id) && !_slotIds.Contains(active.Id))
         {
-            int activeIdx = sessions.IndexOf(_vm.ActiveSession);
-            if (activeIdx >= 0)
+            int target = _slotIds.IndexOf(null);
+            if (target < 0)
             {
-                // Scroll left if active session is before the current viewport
-                if (activeIdx < _layoutViewportOffset)
-                    _layoutViewportOffset = activeIdx;
-                // Scroll right if active session is past the current viewport
-                else if (activeIdx >= _layoutViewportOffset + slotCount)
-                    _layoutViewportOffset = activeIdx - slotCount + 1;
+                DateTime LastUsed(int i) => byId[_slotIds[i]!].Session.LastActivityAt;
+                // Oldest unpinned first; on a tie, the last pane. None free → stays off screen
+                // (the ActiveSession handler reports that and reverts the selection).
+                target = Enumerable.Range(0, slotCount).Where(i => !pinnedSlots.Contains(i))
+                    .OrderBy(LastUsed).ThenByDescending(i => i).DefaultIfEmpty(-1).First();
             }
+            if (target >= 0) _slotIds[target] = active.Id;
         }
 
-        _layoutViewportOffset = Math.Clamp(_layoutViewportOffset, 0, sessions.Count - slotCount);
-        return sessions.Skip(_layoutViewportOffset).Take(slotCount).ToList();
+        // Fill empty panes in sidebar order.
+        foreach (var s in sessions)
+        {
+            int empty = _slotIds.IndexOf(null);
+            if (empty < 0) break;
+            if (!_slotIds.Contains(s.Id)) _slotIds[empty] = s.Id;
+        }
+
+        return _slotIds.Select(id => id != null && byId.TryGetValue(id, out var v) ? v : null).ToList();
     }
 
-    private void PlaceTerminal(List<SessionViewModel> sessions, int index, int row, int col)
+    // Each page keeps its own session→pane arrangement, so switching pages and back
+    // restores it.
+    private readonly Dictionary<string, List<string?>> _slotIdsByPage = new();
+    private List<string?> _slotIds
+    {
+        get
+        {
+            string key = _vm.CurrentPageKey;
+            if (!_slotIdsByPage.TryGetValue(key, out var list)) _slotIdsByPage[key] = list = new();
+            return list;
+        }
+    }
+    private SessionViewModel? _lastActiveSession;
+
+    // ── Swap two panes by dragging one toolbar onto another ─────────────────
+    // Only the toolbars take part: the terminal below is a WebView2 (HwndHost), and WPF
+    // sees neither mouse moves nor drops over it.
+    private const string PaneSwapFormat = "CodeShellManager.PaneSwap";
+
+    private void AttachPaneSwapDrag(Border toolbar, SessionViewModel vm)
+    {
+        System.Windows.Point start = default;
+        bool pending = false;
+        toolbar.PreviewMouseLeftButtonDown += (_, e) =>
+        {
+            // Not from a button — those keep their click.
+            pending = !IsInsideButton(e.OriginalSource as DependencyObject, toolbar);
+            start = e.GetPosition(null);
+        };
+        toolbar.PreviewMouseLeftButtonUp += (_, _) => pending = false;
+        toolbar.PreviewMouseMove += (_, e) =>
+        {
+            if (!pending || e.LeftButton != MouseButtonState.Pressed) return;
+            var d = e.GetPosition(null) - start;
+            if (Math.Abs(d.X) < SystemParameters.MinimumHorizontalDragDistance
+                && Math.Abs(d.Y) < SystemParameters.MinimumVerticalDragDistance) return;
+            pending = false;
+            if (_currentLayout == LayoutMode.Single) return;
+            DragDrop.DoDragDrop(toolbar, new System.Windows.DataObject(PaneSwapFormat, vm.Id), System.Windows.DragDropEffects.Move);
+        };
+
+        toolbar.AllowDrop = true;
+        System.Windows.Media.Brush? savedBackground = null;
+        void ClearHint() { if (savedBackground != null) { toolbar.Background = savedBackground; savedBackground = null; } }
+        toolbar.DragEnter += (_, e) =>
+        {
+            if (e.Data.GetData(PaneSwapFormat) is string from && from != vm.Id)
+            {
+                savedBackground ??= toolbar.Background;
+                toolbar.Background = new SolidColorBrush(Color.FromRgb(0x45, 0x47, 0x5a));
+            }
+        };
+        toolbar.DragOver += (_, e) =>
+        {
+            e.Effects = e.Data.GetData(PaneSwapFormat) is string from && from != vm.Id
+                ? System.Windows.DragDropEffects.Move : System.Windows.DragDropEffects.None;
+            e.Handled = true;
+        };
+        toolbar.DragLeave += (_, _) => ClearHint();
+        toolbar.Drop += (_, e) =>
+        {
+            ClearHint();
+            if (e.Data.GetData(PaneSwapFormat) is string from && from != vm.Id)
+                SwapPanes(from, vm.Id);
+            e.Handled = true;
+        };
+    }
+
+    private static bool IsInsideButton(DependencyObject? node, DependencyObject stop)
+    {
+        for (var n = node; n != null && n != stop; n = VisualTreeHelper.GetParent(n))
+            if (n is System.Windows.Controls.Primitives.ButtonBase) return true;
+        return false;
+    }
+
+    /// <summary>
+    /// Swap the panes of two on-screen sessions. Pins move with their session, so a pinned
+    /// session stays pinned in its new pane.
+    /// </summary>
+    private void SwapPanes(string idA, string idB)
+    {
+        int a = _slotIds.IndexOf(idA), b = _slotIds.IndexOf(idB);
+        if (a < 0 || b < 0 || a == b) return;
+        (_slotIds[a], _slotIds[b]) = (_slotIds[b], _slotIds[a]);
+
+        var sa = _vm.Sessions.FirstOrDefault(s => s.Id == idA)?.Session;
+        var sb = _vm.Sessions.FirstOrDefault(s => s.Id == idB)?.Session;
+        bool pinsChanged = false;
+        string page = _vm.CurrentPageKey;
+        if (sb?.PinOn(page) != null) { sb.PagePins[page] = a; pinsChanged = true; }
+
+        RefreshTerminalLayout();
+        if (pinsChanged) _ = _vm.SaveStateAsync();
+    }
+
+    /// <summary>
+    /// True when <paramref name="vm"/> has no pane and every pane of the current multi-pane
+    /// layout is held by a pinned session in the visible set.
+    /// </summary>
+    private bool IsBlockedByPins(SessionViewModel vm)
+    {
+        if (_currentLayout == LayoutMode.Single) return false;
+        if (_slotIds.Contains(vm.Id)) return false;
+        IEnumerable<SessionViewModel> visible = _vm.Sessions;
+        if (_vm.Settings.FilterGridByActiveGroup && _vm.EffectiveActiveGroupId != null)
+            visible = visible.Where(_vm.SessionMatchesEffectiveGroup);
+        string page = _vm.CurrentPageKey;
+        int slots = SlotCountFor(_currentLayout);
+        var pinned = visible.Where(s => s != vm && s.Session.PinOn(page) is int g && g >= 0 && g < slots)
+            .Select(s => s.Session.PinOn(page)!.Value).ToHashSet();
+        return pinned.Count >= slots;
+    }
+
+    private void PlaceTerminal(List<SessionViewModel?> sessions, int index, int row, int col)
     {
         if (index >= sessions.Count) return;
         var session = sessions[index];
-        if (!_sessionUi.TryGetValue(session.Id, out var ui)) return;
+        if (session == null || !_sessionUi.TryGetValue(session.Id, out var ui)) return;
+        _gridPositions[session.Id] = (row, col);
+        _gridSlotIndex[session.Id] = index;
 
         Grid.SetRow(ui.terminalWrapper, row);
         Grid.SetColumn(ui.terminalWrapper, col);
@@ -4627,14 +5048,22 @@ public partial class MainWindow : Window
             Background = new SolidColorBrush(Color.FromRgb(30, 30, 46))
         };
 
-        // Outer "active ring" — constant 2px frame; transparent unless this session is active
-        // (constant thickness avoids layout shift when activating/deactivating)
+        // Outer "active ring" — constant thickness; transparent unless this session is active
+        // (constant thickness avoids layout shift when activating/deactivating).
+        // Three nested layers: a 1px and a 2px halo (translucent accent) and the 2px ring.
+        // The halos light up only while the terminal really has keyboard focus, giving a
+        // soft glow. Real effects (DropShadowEffect) are not an option: the panes touch,
+        // so there is no room outside them, and inside it the HwndHost covers any effect.
         var activeRing = new UiaBorder
         {
-            BorderThickness = new Thickness(2),
+            BorderThickness = new Thickness(1),
             BorderBrush = Brushes.Transparent,
             Tag = accent
         };
+        var glowRing = new Border { BorderThickness = new Thickness(2), BorderBrush = Brushes.Transparent };
+        var focusRing = new Border { BorderThickness = new Thickness(2), BorderBrush = Brushes.Transparent };
+        activeRing.Child = glowRing;
+        glowRing.Child = focusRing;
         System.Windows.Automation.AutomationProperties.SetAutomationId(activeRing, "TerminalPane");
 
         // Fires only for the thin ring/chrome AROUND the terminal — WebView2 is an
@@ -4667,8 +5096,8 @@ public partial class MainWindow : Window
             Padding = new Thickness(4, 1, 4, 1),
             Margin = new Thickness(0, 0, 6, 0),
             VerticalAlignment = VerticalAlignment.Center,
-            Visibility = AgentDetector.IsAgent(vm.Command)
-                ? Visibility.Visible : Visibility.Collapsed
+            // Agent label ("copilot", "claude") removed from the pane toolbar on request.
+            Visibility = Visibility.Collapsed
         };
         claudeBadge.Child = new TextBlock
         {
@@ -4823,6 +5252,45 @@ public partial class MainWindow : Window
         };
         restartBtn.Click += async (_, _) => await RestartSessionsAsync(new[] { vm.Id });
 
+        // 🗖 / 🗗 — maximize this pane (Single layout), and back to the previous layout.
+        var maximizeBtn = new WpfButton
+        {
+            Background = Brushes.Transparent,
+            BorderThickness = new Thickness(0),
+            Foreground = new SolidColorBrush(Color.FromRgb(0xa6, 0xad, 0xc8)),
+            FontSize = 12,
+            Cursor = System.Windows.Input.Cursors.Hand,
+            Padding = new Thickness(4, 2, 4, 2),
+            Margin = new Thickness(0, 0, 4, 0)
+        };
+        maximizeBtn.Click += (_, _) => ToggleMaximize(vm);
+        _maximizeButtons[vm.Id] = maximizeBtn;
+        UpdateMaximizeButton(maximizeBtn);
+
+        // 📌 — pin this session to its current pane.
+        var pinBtn = new WpfButton
+        {
+            Content = "📌",
+            Background = Brushes.Transparent,
+            BorderThickness = new Thickness(0),
+            FontSize = 11,
+            Cursor = System.Windows.Input.Cursors.Hand,
+            Padding = new Thickness(4, 2, 4, 2),
+            Margin = new Thickness(0, 0, 4, 0)
+        };
+        pinBtn.Click += (_, _) => TogglePin(vm);
+        _pinButtons[vm.Id] = pinBtn;
+        UpdatePinButton(vm.Id);
+        // Double-clicking the pane's toolbar does the same, like a window title bar. Buttons
+        // on the toolbar handle their own clicks, so those never get here.
+        toolbar.MouseLeftButtonDown += (_, e) =>
+        {
+            if (e.ClickCount != 2) return;
+            ToggleMaximize(vm);
+            e.Handled = true;
+        };
+        AttachPaneSwapDrag(toolbar, vm);
+
         // Sleep (dormant) button — keeps the session in the sidebar but stops the PTY
         var sleepBtn = new WpfButton
         {
@@ -4919,9 +5387,26 @@ public partial class MainWindow : Window
         DockPanel.SetDock(sharedChip, Dock.Right);
         DockPanel.SetDock(claudeBadge, Dock.Left);
         DockPanel.SetDock(titleBlock, Dock.Left);
+
+        // ⌨ — shown only while this terminal has keyboard focus, so "where do my keys go"
+        // is answered even when the program hides its cursor (Copilot does, while working).
+        var kbdChip = new Border
+        {
+            CornerRadius = new CornerRadius(3),
+            Padding = new Thickness(4, 0, 4, 0),
+            Margin = new Thickness(0, 0, 6, 0),
+            VerticalAlignment = VerticalAlignment.Center,
+            Visibility = Visibility.Collapsed,
+            ToolTip = "Keyboard input goes to this terminal",
+            Child = new TextBlock { Text = "⌨", FontSize = 12, Foreground = new SolidColorBrush(Color.FromRgb(0x11, 0x11, 0x1b)) }
+        };
+        DockPanel.SetDock(kbdChip, Dock.Left);
+        _paneMarkers[vm.Id] = (toolbar, kbdChip);
         // Dock.Right children are stacked right-to-left in declaration order, so this
         // puts closeBtn at the far right edge, then termStatusDot to its left, etc.
         toolbarContent.Children.Add(closeBtn);
+        toolbarContent.Children.Add(maximizeBtn);
+        toolbarContent.Children.Add(pinBtn);
         toolbarContent.Children.Add(termStatusDot);
         toolbarContent.Children.Add(explorerBtn);
         toolbarContent.Children.Add(openWithBtns);
@@ -4935,6 +5420,7 @@ public partial class MainWindow : Window
         toolbarContent.Children.Add(gitChip);
         toolbarContent.Children.Add(workChip);
         toolbarContent.Children.Add(sharedChip);
+        toolbarContent.Children.Add(kbdChip);
         toolbarContent.Children.Add(claudeBadge);
         toolbarContent.Children.Add(titleBlock);
         toolbarContent.Children.Add(folderBlock);
@@ -5100,7 +5586,7 @@ public partial class MainWindow : Window
         outer.Children.Add(notesPanel);
         outer.Children.Add(webView);
         wrapper.Child = outer;
-        activeRing.Child = wrapper;
+        focusRing.Child = wrapper;
 
         // Subscribe to waiting state changes for the status dot
         vm.PropertyChanged += (_, args) =>
@@ -5183,6 +5669,7 @@ public partial class MainWindow : Window
                 }
                 catch { }
                 UpdateActiveTerminalHighlight();
+                UpdateGridIcon(vm.Id);
             });
         };
 
@@ -5205,6 +5692,10 @@ public partial class MainWindow : Window
         _drawerItemBySession.Remove(vm.Id);
         _drawerShown.Remove(vm.Id);
         _sidebarActionPanels.Remove(vm.Id);
+        _paneMarkers.Remove(vm.Id);
+        _maximizeButtons.Remove(vm.Id);
+        _gridIcons.Remove(vm.Id);
+        _pinButtons.Remove(vm.Id);
         _sidebarRenameActions.Remove(vm.Id);
         if (_selectionAnchorId == vm.Id) _selectionAnchorId = null;
         _sessionManager.RemoveSession(vm.Id);
@@ -5475,6 +5966,9 @@ public partial class MainWindow : Window
     private async Task RestartSessionCoreAsync(SessionViewModel vm, string? launchedCommand = null)
     {
         var session = vm.Session;
+        // Before teardown, while it still runs: which Copilot conversation to resume.
+        if (CopilotSessionService.IsCopilotCommand(launchedCommand ?? session.Command))
+            await CaptureCopilotSessionsAsync();
         // Restored after the relaunch: the teardown below hands ActiveSession to whatever
         // sits last in the list, and LaunchSessionAsync never claims it back. Without this,
         // restarting the session you're looking at swaps the visible pane in Single layout
@@ -5502,6 +5996,10 @@ public partial class MainWindow : Window
         _drawerItemBySession.Remove(vm.Id);
         _drawerShown.Remove(vm.Id);
         _sidebarActionPanels.Remove(vm.Id);
+        _paneMarkers.Remove(vm.Id);
+        _maximizeButtons.Remove(vm.Id);
+        _gridIcons.Remove(vm.Id);
+        _pinButtons.Remove(vm.Id);
         _sidebarRenameActions.Remove(vm.Id);
 
         // Remove the VM directly — bypassing CloseRequested keeps the ShellSession in the
@@ -5640,6 +6138,10 @@ public partial class MainWindow : Window
         _drawerItemBySession.Remove(vm.Id);
         _drawerShown.Remove(vm.Id);
         _sidebarActionPanels.Remove(vm.Id);
+        _paneMarkers.Remove(vm.Id);
+        _maximizeButtons.Remove(vm.Id);
+        _gridIcons.Remove(vm.Id);
+        _pinButtons.Remove(vm.Id);
         _sidebarRenameActions.Remove(vm.Id);
 
         // Remove the VM directly — bypass CloseRequested so the ShellSession is
@@ -6453,7 +6955,7 @@ public partial class MainWindow : Window
         await ImportExportService.ExportAsync(imported, GetStatePath());
 
         MessageBox.Show(
-            "Setup imported successfully.\n\nPlease restart CodeShellManager to apply the imported sessions and groups.",
+            "Setup imported successfully.\n\nPlease restart CodeShellManager to apply the imported sessions and pages.",
             "Import Complete", MessageBoxButton.OK, MessageBoxImage.Information);
     }
 
@@ -6497,10 +6999,13 @@ public partial class MainWindow : Window
         }
         if (key == Key.W && mods == ModifierKeys.Control) { RequestCloseSession(_vm.ActiveSession); return true; }
         if (key == Key.F && mods == ModifierKeys.Control) { ToggleSearch_Click(this, new RoutedEventArgs()); return true; }
+        if (key == Key.F11 && mods == ModifierKeys.None) { ToggleMaximize(_vm.ActiveSession); return true; }
         // Recent sessions menu. Ctrl+Shift, not Ctrl+E: plain Ctrl+E is end-of-line in bash.
         if (key == Key.E && mods == (ModifierKeys.Control | ModifierKeys.Shift)) { ShowRecentSessionsMenu(RecentSessionsBtn); return true; }
         if (key == Key.Tab && mods == ModifierKeys.Control) { CycleSession(forward: true); return true; }
         if (key == Key.Tab && mods == (ModifierKeys.Control | ModifierKeys.Shift)) { CycleSession(forward: false); return true; }
+        if (key == Key.PageDown && mods == ModifierKeys.Control) { CyclePage(forward: true); return true; }
+        if (key == Key.PageUp && mods == ModifierKeys.Control) { CyclePage(forward: false); return true; }
         if (key == Key.F5 && mods == ModifierKeys.None)
         {
             if (_vm.ActiveSession != null) RunDefaultCommand(_vm.ActiveSession);
@@ -6664,6 +7169,10 @@ public partial class MainWindow : Window
         _windowStateTimer.Stop();
         if (_windowStateReady)
             CaptureWindowState();
+        // While every Copilot is still running: record which conversation each pane holds,
+        // so the next start resumes exactly those.
+        _copilotCaptureTimer?.Stop();
+        await CaptureCopilotSessionsAsync();
         await _vm.SaveStateAsync();
 
         // Non-Claude sessions don't fight over ~/.claude.json — dispose them in parallel.

@@ -123,6 +123,14 @@ public class SessionManager
         foreach (var s in _sessions)
         {
             if (s.GroupId == groupId) s.GroupId = "";
+            s.AlsoOnPages.Remove(groupId);
+            s.PagePins.Remove(groupId);
+            // A session that was also on another page keeps that one as its primary.
+            if (string.IsNullOrEmpty(s.GroupId) && s.AlsoOnPages.Count > 0)
+            {
+                s.GroupId = s.AlsoOnPages[0];
+                s.AlsoOnPages.RemoveAt(0);
+            }
         }
         _groups.Remove(group);
         GroupsChanged?.Invoke();
@@ -150,12 +158,43 @@ public class SessionManager
         GroupsChanged?.Invoke();
     }
 
-    /// <summary>Assigns a session to a group (empty/null groupId = ungrouped).</summary>
+    /// <summary>
+    /// Moves a session to one page (empty/null groupId = Other): it leaves every other
+    /// page, so its extra pages and their pins are dropped.
+    /// </summary>
     public void SetSessionGroup(string sessionId, string? groupId)
     {
         var session = _sessions.FirstOrDefault(s => s.Id == sessionId);
         if (session == null) return;
+        foreach (var page in session.Pages.Where(p => p != groupId).ToList()) session.PagePins.Remove(page);
         session.GroupId = groupId ?? "";
+        session.AlsoOnPages.Clear();
+        SessionsChanged?.Invoke();
+    }
+
+    /// <summary>
+    /// Adds a session to a page or takes it off one, keeping its other pages. Leaving its
+    /// primary page promotes the next one; leaving the last page puts it on Other.
+    /// </summary>
+    public void SetSessionOnPage(string sessionId, string groupId, bool on)
+    {
+        var s = _sessions.FirstOrDefault(x => x.Id == sessionId);
+        if (s == null || string.IsNullOrEmpty(groupId) || s.IsOnPage(groupId) == on) return;
+        if (on)
+        {
+            if (string.IsNullOrEmpty(s.GroupId)) s.GroupId = groupId;
+            else s.AlsoOnPages.Add(groupId);
+        }
+        else
+        {
+            s.PagePins.Remove(groupId);
+            if (s.GroupId == groupId)
+            {
+                s.GroupId = s.AlsoOnPages.Count > 0 ? s.AlsoOnPages[0] : "";
+                if (s.AlsoOnPages.Count > 0) s.AlsoOnPages.RemoveAt(0);
+            }
+            else s.AlsoOnPages.Remove(groupId);
+        }
         SessionsChanged?.Invoke();
     }
 

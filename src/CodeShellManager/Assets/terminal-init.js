@@ -1,5 +1,9 @@
   const term = new Terminal(Object.assign({
     cursorBlink: true,
+    // Only the pane that really has keyboard focus draws a cursor. xterm's default
+    // ('outline') left a hollow cursor in unfocused panes, which made an unfocused
+    // pane look like the one taking input.
+    cursorInactiveStyle: 'none',
     fontSize: 14,
     fontFamily: "'Cascadia Code', 'Cascadia Mono', Consolas, 'Courier New', monospace",
     fontLigatures: true,
@@ -113,6 +117,104 @@
 
   term.open(document.getElementById('terminal'));
   doFit();
+
+  // ── Selected pane (host posts setSelected) ─────────────────────────────────
+  // The selected pane's TEXT colours are brightened (foreground and the 16 ANSI
+  // colours, mixed toward white) so it — and its input bar — stands out even when the
+  // program hides the cursor and draws its own input (Copilot does). The background is
+  // left alone: a CSS filter brightened that too. Dimming the other panes instead made
+  // their text too hard to read. The selected pane's cursor takes the session accent;
+  // unselected panes draw no cursor.
+  var termEl = document.getElementById('terminal');
+  var TEXT_KEYS = ['foreground', 'black', 'red', 'green', 'yellow', 'blue', 'magenta', 'cyan', 'white',
+    'brightBlack', 'brightRed', 'brightGreen', 'brightYellow', 'brightBlue', 'brightMagenta',
+    'brightCyan', 'brightWhite'];
+  var TEXT_BOOST = 0.25;   // fraction mixed toward white
+  var baseTheme = Object.assign({}, term.options.theme || {});
+  var selState = { selected: false, accent: null };
+  function lighten(hex, amount) {
+    if (typeof hex !== 'string' || !/^#[0-9a-fA-F]{6}$/.test(hex)) return hex;
+    var n = parseInt(hex.slice(1), 16), out = '#';
+    [(n >> 16) & 255, (n >> 8) & 255, n & 255].forEach(function (c) {
+      var v = Math.round(c + (255 - c) * amount);
+      out += (v < 16 ? '0' : '') + v.toString(16);
+    });
+    return out;
+  }
+  function applySelected(selected, accent) {
+    selState.selected = selected;
+    if (typeof accent === 'string' && /^#[0-9a-fA-F]{6}$/.test(accent)) selState.accent = accent;
+    term.options.cursorInactiveStyle = selected ? 'outline' : 'none';
+    var theme = Object.assign({}, baseTheme);
+    if (selected) {
+      TEXT_KEYS.forEach(function (k) { if (theme[k]) theme[k] = lighten(theme[k], TEXT_BOOST); });
+      if (selState.accent) { theme.cursor = selState.accent; theme.cursorAccent = '#11111b'; }
+    }
+    term.options.theme = theme;
+  }
+  applySelected(false);
+
+  // ── Input-line band ────────────────────────────────────────────────────────
+  // Paints a translucent accent band behind the cursor's row in the selected pane, so
+  // the line keys go to stands out. Copilot hides the cursor while it repaints but parks
+  // it on its input line after every redraw (measured: ESC[38;3H then ESC[?25h in a
+  // 40-row PTY), so the cursor row is the input box there, and the prompt in a shell.
+  var screenEl = termEl.querySelector('.xterm-screen');
+  var band = document.createElement('div');
+  band.style.cssText = 'position:absolute;left:0;right:0;pointer-events:none;z-index:5;display:none;' +
+    'border-left:3px solid transparent;box-sizing:border-box;border-radius:2px;';
+  if (screenEl) screenEl.appendChild(band);
+  var bandAccent = null, bandSelected = false, bandQueued = false;
+  function hexToRgba(hex, a) {
+    var n = parseInt(hex.slice(1), 16);
+    return 'rgba(' + ((n >> 16) & 255) + ',' + ((n >> 8) & 255) + ',' + (n & 255) + ',' + a + ')';
+  }
+  function drawBand() {
+    bandQueued = false;
+    if (!screenEl || !bandSelected || !bandAccent) { band.style.display = 'none'; return; }
+    var buf = term.buffer.active;
+    var row = buf.baseY + buf.cursorY - buf.viewportY;
+    if (row < 0 || row >= term.rows) { band.style.display = 'none'; return; }
+    var rowH = screenEl.clientHeight / term.rows;
+    var focused = document.activeElement === term.textarea;
+    band.style.top = (row * rowH) + 'px';
+    band.style.height = rowH + 'px';
+    band.style.background = hexToRgba(bandAccent, focused ? 0.22 : 0.10);
+    band.style.borderLeftColor = hexToRgba(bandAccent, focused ? 1 : 0.5);
+    band.style.display = '';
+  }
+  function queueBand() {
+    if (bandQueued) return;
+    bandQueued = true;
+    requestAnimationFrame(drawBand);
+  }
+  term.onCursorMove(queueBand);
+  term.onScroll(queueBand);
+  term.onResize(queueBand);
+  if (term.textarea) {
+    term.textarea.addEventListener('focus', queueBand);
+    term.textarea.addEventListener('blur', queueBand);
+  }
+  var applySelectedBase = applySelected;
+  applySelected = function (selected, accent) {
+    applySelectedBase(selected, accent);
+    bandSelected = selected;
+    if (typeof accent === 'string' && /^#[0-9a-fA-F]{6}$/.test(accent)) bandAccent = accent;
+    queueBand();
+  };
+
+  // ── Keyboard focus → host ──────────────────────────────────────────────────
+  // WPF cannot see focus inside the WebView2 (HwndHost), so the page reports when
+  // xterm's input textarea gains or loses focus. The host uses it to glow the ring
+  // of the pane that keys actually go to. Blur also fires when focus leaves the
+  // WebView2 for WPF (search box, notes, sidebar) or the window is deactivated.
+  if (term.textarea) {
+    var postFocus = function (focused) {
+      window.chrome.webview.postMessage(JSON.stringify({ type: 'termFocus', focused: focused }));
+    };
+    term.textarea.addEventListener('focus', function () { postFocus(true); });
+    term.textarea.addEventListener('blur',  function () { postFocus(false); });
+  }
 
   // ── Shell integration: OSC 9001;key=value;key=value;ST ─────────────────────
   // A program inside the terminal can push session state up to CSM by emitting:
@@ -307,6 +409,8 @@
       else if (msg.type === 'focus')          { term.focus(); doFit(); }
       else if (msg.type === 'fit')            { doFit(); term.focus(); }
       else if (msg.type === 'paste')          term.paste(msg.data);
+      // The selected pane keeps a hollow cursor while focus is elsewhere; others none.
+      else if (msg.type === 'setSelected')    applySelected(!!msg.selected, msg.accent);
       else if (msg.type === 'screenWatch')    {
         screenWatchRows = Math.max(0, Math.min(50, msg.rows | 0));
         lastScreenKey = '';
@@ -330,7 +434,11 @@
         if (opts.fontWeight    !== undefined) term.options.fontWeight    = opts.fontWeight;
         if (opts.letterSpacing !== undefined) term.options.letterSpacing = opts.letterSpacing;
         if (opts.lineHeight    !== undefined) term.options.lineHeight    = opts.lineHeight;
-        if (opts.theme         !== undefined) term.options.theme         = opts.theme;
+        if (opts.theme         !== undefined) {
+          // Profile theme becomes the base the selected-pane boost is computed from.
+          baseTheme = Object.assign({}, opts.theme || {});
+          applySelected(selState.selected);
+        }
         if (opts.cursorStyle   !== undefined) term.options.cursorStyle   = opts.cursorStyle;
         if (opts.cursorBlink   !== undefined) term.options.cursorBlink   = opts.cursorBlink;
         if (opts.padding       !== undefined) document.getElementById('terminal').style.padding = opts.padding;

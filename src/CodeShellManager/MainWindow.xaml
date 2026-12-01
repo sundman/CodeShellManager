@@ -418,6 +418,15 @@
             </Grid>
         </Border>
 
+        <!-- ── Page bar (MainWindow.Pages.cs) ───────────────────────────────
+             Tabs for the session groups ("pages") above the grid, each with its layout.
+             WPF chrome, so it is drawn above the WebView2 panes' airspace. -->
+        <Border x:Name="PageBar" DockPanel.Dock="Top" Background="#181825"
+                BorderBrush="#313244" BorderThickness="0,0,0,1" Visibility="Collapsed">
+            <views:UiaStackPanel x:Name="PageBarPanel" AutomationProperties.AutomationId="PageBar"
+                                 Orientation="Horizontal" Margin="6,3"/>
+        </Border>
+
         <!-- ── Terminal grid ────────────────────────────────────────────── -->
         <views:UiaGrid x:Name="TerminalGrid" AutomationProperties.AutomationId="TerminalGrid" Background="#1e1e2e">
             <TextBlock x:Name="EmptyState" AutomationProperties.AutomationId="EmptyState"

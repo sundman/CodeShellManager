@@ -107,10 +107,7 @@ public partial class MainWindow
         if (_vm.Settings.GroupDisplayMode == GroupDisplayMode.FilterStrip
             && _vm.ActiveGroupId is { } groupFilter)
         {
-            bool inFilter = groupFilter == GroupFilter.Ungrouped
-                ? string.IsNullOrEmpty(vm.Session.GroupId)
-                : vm.Session.GroupId == groupFilter;
-            if (!inFilter)
+            if (!vm.Session.IsOnPage(groupFilter))
                 _vm.ActiveGroupId = string.IsNullOrEmpty(vm.Session.GroupId)
                     ? GroupFilter.Ungrouped
                     : vm.Session.GroupId;
